@@ -182,6 +182,77 @@ pub fn check(tools: &Tools, link: &str) -> Result<(String, Vec<Entry>), String> 
     }
 }
 
+// ---------- Captions (CC) as lyrics ----------
+
+// A video's captions as timed lyrics (.lrc text). Captions somebody wrote win over
+// the ones YouTube makes by listening; of several languages, the video's own wins.
+pub fn captions(tools: &Tools, link: &str) -> Result<String, String> {
+    let failed = |output: &std::process::Output, fallback: &str| {
+        let message = String::from_utf8_lossy(&output.stderr);
+        message.lines().rev().find(|l| l.contains("ERROR")).unwrap_or(fallback).replace("ERROR: ", "").chars().take(200).collect::<String>()
+    };
+    // 1. Which captions are there?
+    let output = tools.command().args(["-J", "--no-playlist", "--no-warnings", link]).output().map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(failed(&output, "yt-dlp couldn't read that link."));
+    }
+    let info: Value = serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+    let Some((language, automatic)) = pick_captions(&info) else {
+        return Err("This video has no captions.".into());
+    };
+    // 2. Get them (in YouTube's own "json3" form: one entry per line, with its time)
+    let dir = std::env::temp_dir().join(format!("music-player-cc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let output = tools.command()
+        .args(["--skip-download", "--no-playlist", "--no-warnings", if automatic { "--write-auto-subs" } else { "--write-subs" }, "--sub-format", "json3", "--sub-langs", &language])
+        .arg("-o").arg(dir.join("cc.%(ext)s")).arg(link)
+        .output().map_err(|e| e.to_string())?;
+    let file = std::fs::read_dir(&dir).ok().and_then(|mut entries| entries.find_map(|e| e.ok().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json3"))));
+    let text = file.and_then(|file| std::fs::read_to_string(file).ok());
+    let _ = std::fs::remove_dir_all(&dir);
+    let Some(text) = text else {
+        return Err(failed(&output, "The captions couldn't be downloaded."));
+    };
+    let lrc = captions_to_lrc(&text);
+    if lrc.is_empty() { Err("The captions are empty.".into()) } else { Ok(lrc) }
+}
+
+// (language, made by YouTube?) of the captions to use, from what yt-dlp says about a video
+fn pick_captions(info: &Value) -> Option<(String, bool)> {
+    let own = info.get("language").and_then(Value::as_str).unwrap_or("");
+    let languages = |key: &str| -> Vec<String> {
+        info.get(key).and_then(Value::as_object).map_or(Vec::new(), |map| map.keys().filter(|k| *k != "live_chat").cloned().collect())
+    };
+    let same = |language: &String| !own.is_empty() && (language == own || language.split('-').next() == own.split('-').next());
+    let written = languages("subtitles");
+    if let Some(language) = written.iter().find(|l| same(l)).or(written.first()) {
+        return Some((language.clone(), false));
+    }
+    // YouTube's own: "xx-orig" is the language that's sung; the rest are machine translations
+    let made = languages("automatic_captions");
+    made.iter().find(|l| l.ends_with("-orig")).or_else(|| made.iter().find(|l| same(l))).or_else(|| made.iter().find(|l| *l == "en")).map(|l| (l.clone(), true))
+}
+
+// YouTube's "json3" captions as .lrc lines: "[01:23.45]Some words"
+fn captions_to_lrc(json: &str) -> String {
+    let Ok(data) = serde_json::from_str::<Value>(json) else { return String::new() };
+    let mut lines: Vec<(f64, String)> = Vec::new();
+    for event in data.get("events").and_then(Value::as_array).map_or(&[][..], Vec::as_slice) {
+        let Some(start) = event.get("tStartMs").and_then(Value::as_f64) else { continue };
+        let words: String = event.get("segs").and_then(Value::as_array).map_or(String::new(), |segs| {
+            segs.iter().filter_map(|seg| seg.get("utf8").and_then(Value::as_str)).collect()
+        });
+        let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        // (captions made by YouTube repeat lines as they scroll, and have empty entries in between)
+        if words.is_empty() || lines.last().is_some_and(|(_, last)| *last == words) {
+            continue;
+        }
+        lines.push((start, words));
+    }
+    lines.iter().map(|(start, words)| format!("[{}]{words}", crate::lyrics::lrc_time(*start))).collect::<Vec<_>>().join("\n")
+}
+
 // ---------- Downloading ----------
 
 #[derive(Clone, PartialEq, Debug)]
@@ -285,6 +356,26 @@ pub fn cancel(running: &Running) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn captions_become_lyrics() {
+        // Written captions, and YouTube's own (which have empty "append" entries between lines)
+        let json = r#"{"events":[
+            {"tStartMs":0,"dDurationMs":900,"id":1},
+            {"tStartMs":12340,"dDurationMs":3000,"segs":[{"utf8":"First line\nof the song"}]},
+            {"tStartMs":15000,"aAppend":1,"segs":[{"utf8":"\n"}]},
+            {"tStartMs":83450,"segs":[{"utf8":"second"},{"utf8":" line","tOffsetMs":400}]},
+            {"tStartMs":85000,"segs":[{"utf8":"second line"}]}
+        ]}"#;
+        assert_eq!(super::captions_to_lrc(json), "[00:12.34]First line of the song\n[01:23.45]second line");
+        assert_eq!(crate::lyrics::parse_lrc(&super::captions_to_lrc(json)).len(), 2);
+        assert_eq!(super::captions_to_lrc("not captions"), "");
+
+        let pick = |info: &str| super::pick_captions(&serde_json::from_str(info).unwrap());
+        assert_eq!(pick(r#"{"language":"sr","subtitles":{"en":[],"sr":[],"live_chat":[]},"automatic_captions":{"sr-orig":[]}}"#), Some(("sr".into(), false)));
+        assert_eq!(pick(r#"{"subtitles":{"live_chat":[]},"automatic_captions":{"de":[],"en":[],"en-orig":[]}}"#), Some(("en-orig".into(), true)));
+        assert_eq!(pick(r#"{"subtitles":{},"automatic_captions":{}}"#), None);
+    }
+
     // A song served by a local web server: checked, downloaded, named and tagged. An
     // .m4a or .mp3 is kept as it is (not converted); any other kind becomes an mp3.
     // Needs yt-dlp and ffmpeg on the PATH, python3, and an audio file:

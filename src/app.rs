@@ -34,6 +34,8 @@ pub enum Event {
     Cover(covers::Cover),
     Media(Command),
     Lyrics(String, Found),       // the song's id, and what was found
+    CoverPicked(String, Result<Vec<u8>, String>), // the picture a link pointed at, for this song
+    Captions(String, Result<String, String>),     // a video's captions as .lrc text, for this song
     Tidied(Vec<Done>),           // files "Tidy file names" changed in the background
     Wiki(String, bool),          // Wikipedia answered for this song key (false: couldn't be reached)
     ToolsReady(Result<(), String>),                                  // yt-dlp, ffmpeg and deno downloaded
@@ -97,6 +99,22 @@ pub struct Tapping {
     pub guesses: Vec<f32>,
     pub tapped: Vec<bool>,
     history: Vec<(usize, Vec<f32>, Vec<bool>)>, // for "Undo"
+}
+
+// The small window behind the button on the big cover: your own picture for a song
+pub struct CoverForm {
+    pub id: String,
+    pub link: String,
+    pub busy: bool, // the link is being fetched
+    pub error: Option<String>,
+}
+
+// "YouTube captions (CC)" in the lyrics menu: a link to the video
+pub struct CaptionsForm {
+    pub id: String,
+    pub link: String,
+    pub busy: bool,
+    pub error: Option<String>,
 }
 
 // The pencil's window: a song's names as you type them
@@ -228,6 +246,9 @@ pub struct App {
     pub lyrics: Option<LyricsView>,
     lyrics_ahead: Option<String>, // the playing song whose next song's lyrics were looked up already
     pub lyrics_menu_open: bool,
+    pub blank_asking: bool, // the small "this replaces the lyrics" warning under the blank lyrics button
+    pub cover_form: Option<CoverForm>,
+    pub captions_form: Option<CaptionsForm>,
     pub editing: Option<EditForm>,
     pub tidy: Option<Vec<Tidy>>,
     pub deleting: Option<String>,
@@ -337,6 +358,9 @@ impl App {
             lyrics: None,
             lyrics_ahead: None,
             lyrics_menu_open: false,
+            blank_asking: false,
+            cover_form: None,
+            captions_form: None,
             editing: None,
             tidy: None,
             deleting: None,
@@ -622,6 +646,29 @@ impl App {
                         view.scrolled_at = None;
                     }
                 }
+                Event::CoverPicked(id, result) => match result.and_then(|bytes| self.set_cover(&id, &bytes)) {
+                    Ok(()) => {
+                        if self.cover_form.as_ref().is_some_and(|form| form.id == id) {
+                            self.cover_form = None;
+                        }
+                    }
+                    Err(error) => match self.cover_form.as_mut().filter(|form| form.id == id) {
+                        Some(form) => (form.busy, form.error) = (false, Some(error)),
+                        None => self.show_toast(format!("Couldn't use that picture: {error}")),
+                    },
+                },
+                Event::Captions(id, result) => match result {
+                    Ok(lrc) => {
+                        if self.captions_form.as_ref().is_some_and(|form| form.id == id) {
+                            self.captions_form = None;
+                        }
+                        self.show_captions(&id, lrc);
+                    }
+                    Err(error) => match self.captions_form.as_mut().filter(|form| form.id == id) {
+                        Some(form) => (form.busy, form.error) = (false, Some(error)),
+                        None => self.show_toast(format!("No captions: {error}")),
+                    },
+                },
                 Event::Loudness(id, measured) => {
                     self.loudness.insert(id.clone(), measured);
                     self.loudness_changed.get_or_insert_with(Instant::now);
@@ -1039,6 +1086,12 @@ impl App {
             if let Some(view) = self.lyrics.as_mut().filter(|v| v.id == old_id) {
                 view.id = new_id.clone();
             }
+            if let Some(form) = self.cover_form.as_mut().filter(|f| f.id == old_id) {
+                form.id = new_id.clone();
+            }
+            if let Some(form) = self.captions_form.as_mut().filter(|f| f.id == old_id) {
+                form.id = new_id.clone();
+            }
         }
         let song = &mut self.songs[i];
         song.id = new_id;
@@ -1288,6 +1341,7 @@ impl App {
                     if record.favorite.is_none() { record.favorite = gone.favorite.clone(); }
                     record.plays += gone.plays;
                     if record.lyrics.is_none() { record.lyrics = gone.lyrics.clone(); }
+                    if record.cover.is_none() { record.cover = gone.cover.clone(); }
                     if record.album.as_deref().is_none_or(str::is_empty) { record.album = gone.album.clone(); }
                     if record.genres.as_ref().is_none_or(Vec::is_empty) { record.genres = gone.genres.clone(); }
                 });
@@ -1834,6 +1888,93 @@ impl App {
         }
     }
 
+    // The lyrics folder in the file manager (made first, if nothing was saved yet)
+    pub fn open_lyrics_folder(&mut self) {
+        let folder = self.data.join("lyrics");
+        let _ = std::fs::create_dir_all(&folder);
+        // (the AppImage's own libraries are for the player only, not for the file manager)
+        let opened = std::process::Command::new("xdg-open").arg(&folder).env_remove("LD_LIBRARY_PATH")
+            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+        match opened {
+            // (waited for in the background, so it doesn't stay behind as a finished process)
+            Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
+            Err(_) => self.show_toast(format!("Couldn't open the file manager. The lyrics are in {}", folder.display())),
+        }
+    }
+
+    // A placeholder in the lyrics folder for the song that's playing: "♪ Instrumental ♪"
+    // for the whole song. It's a text file you can change (lines like "[01:23.45] Words"
+    // are timed lyrics; lines without times are plain ones). Lyrics saved for the song
+    // before are replaced (the button warns first).
+    pub fn add_blank_lyrics(&mut self) {
+        let Some(song) = self.current_song() else { return };
+        let (artist, title, album, id) = (if song.known_artist() { song.artist.clone() } else { String::new() }, song.title.clone(), song.album.clone(), song.id.clone());
+        let (folder, name) = (self.data.join("lyrics"), lyrics::file_name(&artist, &title));
+        let text = lyrics::lrc_file_text(&artist, &title, &album, self.duration, lyrics::BLANK);
+        match lyrics::save(&folder, &name, &text, true) {
+            Ok(file) => {
+                // (the song's choice, so the placeholder shows even when a source online has lyrics)
+                self.library.change(&id, |record| record.lyrics = Some("saved".into()));
+                self.load_lyrics(&id, None);
+                self.show_toast(format!("Blank lyrics added as \"{file}\". Change them in the lyrics folder any time."));
+            }
+            Err(error) => self.show_toast(format!("Couldn't add blank lyrics: {error}")),
+        }
+    }
+
+    // ---------- Lyrics from a video's captions ----------
+
+    pub fn open_captions_form(&mut self) {
+        let Some(id) = self.current.clone() else { return };
+        self.downloads.tools = crate::downloads::Tools::find(&self.data);
+        self.captions_form = Some(CaptionsForm { id, link: String::new(), busy: false, error: None });
+    }
+
+    // Asks yt-dlp for the captions in the background; the answer is Event::Captions
+    pub fn get_captions(&mut self) {
+        let Some(form) = self.captions_form.as_mut() else { return };
+        let link = form.link.trim().to_string();
+        if link.is_empty() || form.busy || self.downloads.tools.yt_dlp.is_none() {
+            return;
+        }
+        (form.busy, form.error) = (true, None);
+        let (tools, send, ctx, id) = (self.downloads.tools.clone(), self.send.clone(), self.ctx.clone(), form.id.clone());
+        std::thread::spawn(move || {
+            let _ = send.send(Event::Captions(id, crate::downloads::captions(&tools, &link)));
+            ctx.request_repaint();
+        });
+    }
+
+    // Captions arrived: they're saved in the lyrics folder as this song's lyrics. When
+    // lyrics are saved there already, they're only shown: the Save button replaces the old ones.
+    fn show_captions(&mut self, id: &str, lrc: String) {
+        let Some(song) = self.song(id) else { return };
+        let (artist, title, album, duration) = (if song.known_artist() { song.artist.clone() } else { String::new() }, song.title.clone(), song.album.clone(), song.duration);
+        let (folder, name) = (self.data.join("lyrics"), lyrics::file_name(&artist, &title));
+        let taken = ["lrc", "txt"].iter().any(|kind| folder.join(format!("{name}.{kind}")).exists());
+        let mut found = Found { synced: Some(lrc.clone()), source: "youtube-cc".into(), source_name: "YouTube CC".into(), ..Default::default() };
+        if taken {
+            self.show_toast("Captions found. Lyrics for this song are saved already: Save (the button above the lyrics) replaces them with these.".into());
+        } else {
+            match lyrics::save(&folder, &name, &lyrics::lrc_file_text(&artist, &title, &album, duration, &lrc), true) {
+                Ok(file) => {
+                    (found.saved, found.source, found.source_name) = (true, "saved".into(), lyrics::source_name("saved"));
+                    self.library.change(id, |record| record.lyrics = Some("saved".into()));
+                    self.show_toast(format!("Captions saved in the lyrics folder as \"{file}\"."));
+                }
+                Err(error) => self.show_toast(format!("Captions found, but they couldn't be saved: {error}")),
+            }
+        }
+        // On screen, if that song is still the one playing
+        if let Some(view) = self.lyrics.as_mut().filter(|view| view.id == id) {
+            view.lines = lyrics::parse_lrc(&lrc);
+            view.found = Some(found);
+            view.offset = 0.0;
+            view.scrolled_at = None;
+            view.tapping = None;
+        }
+    }
+
     pub fn set_volume(&mut self, volume: f32) {
         self.prefs.volume = volume.clamp(0.0, 1.0);
         self.prefs.muted = false;
@@ -1870,6 +2011,7 @@ impl App {
         let request = covers::Request {
             id: id.to_string(),
             path: song.path.clone(),
+            custom: self.library.get(id).and_then(|record| record.cover.as_ref()).map(|name| self.data.join("covers").join(name)),
             folder_image: self.folder_covers.get(&song.folder).map(|rel| self.folder.join(rel)),
             artist: if song.known_artist() { names::lookup_name(&song.artist) } else { String::new() },
             album: if album_known { song.album.clone() } else { String::new() },
@@ -1877,6 +2019,79 @@ impl App {
             big,
         };
         self.covers.request(request);
+    }
+
+    // ---------- Your own cover for a song ----------
+
+    pub fn has_own_cover(&self, id: &str) -> bool {
+        self.library.get(id).is_some_and(|record| record.cover.is_some())
+    }
+
+    pub fn open_cover_form(&mut self, id: &str) {
+        self.cover_form = Some(CoverForm { id: id.to_string(), link: String::new(), busy: false, error: None });
+    }
+
+    // A picture from this computer
+    pub fn cover_from_file(&mut self) {
+        let Some(id) = self.cover_form.as_ref().map(|form| form.id.clone()) else { return };
+        let picked = rfd::FileDialog::new().set_title("Pick a cover picture").add_filter("Pictures", &["jpg", "jpeg", "png", "webp", "gif"]).pick_file();
+        let Some(file) = picked else { return };
+        match std::fs::read(&file).map_err(|e| e.to_string()).and_then(|bytes| self.set_cover(&id, &bytes)) {
+            Ok(()) => self.cover_form = None,
+            Err(error) => {
+                if let Some(form) = self.cover_form.as_mut() {
+                    form.error = Some(error);
+                }
+            }
+        }
+    }
+
+    // A picture from a link (fetched in the background; the answer is Event::CoverPicked)
+    pub fn cover_from_link(&mut self) {
+        let Some(form) = self.cover_form.as_mut() else { return };
+        let link = form.link.trim().to_string();
+        if link.is_empty() || form.busy {
+            return;
+        }
+        (form.busy, form.error) = (true, None);
+        let (send, ctx, id) = (self.send.clone(), self.ctx.clone(), form.id.clone());
+        std::thread::spawn(move || {
+            let _ = send.send(Event::CoverPicked(id, covers::from_link(&link)));
+            ctx.request_repaint();
+        });
+    }
+
+    // The picture becomes this song's cover: kept in the covers folder, named in the
+    // song's record, and used from now on instead of any other
+    fn set_cover(&mut self, id: &str, bytes: &[u8]) -> Result<(), String> {
+        let name = covers::save_custom(&self.data.join("covers"), bytes)?;
+        self.change_cover(id, Some(name));
+        self.show_toast("That's this song's cover now.".into());
+        Ok(())
+    }
+
+    // Back to the cover the player finds itself
+    pub fn remove_own_cover(&mut self, id: &str) {
+        self.change_cover(id, None);
+        self.cover_form = None;
+        self.show_toast("Back to the cover the player finds itself.".into());
+    }
+
+    fn change_cover(&mut self, id: &str, name: Option<String>) {
+        let old = self.library.get(id).and_then(|record| record.cover.clone());
+        self.library.change(id, |record| record.cover = name.clone());
+        // The picture before goes, unless another song (a copy, say) uses it too
+        if let Some(old) = old.filter(|old| Some(old) != name.as_ref() && !self.library.songs.values().any(|record| record.cover.as_ref() == Some(old))) {
+            let _ = std::fs::remove_file(self.data.join("covers").join(old));
+        }
+        // Shown anew, everywhere
+        self.textures.remove(id);
+        self.requested.retain(|(requested, _)| requested != id);
+        if self.backdrop.as_ref().is_some_and(|(shown, _)| shown == id) {
+            if let Some((_, old)) = self.backdrop.take() {
+                self.old_backdrop = Some((old, Instant::now()));
+            }
+        }
     }
 
     // ---------- Favorites ----------

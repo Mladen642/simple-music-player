@@ -16,6 +16,8 @@ Written in Rust with [egui](https://github.com/emilk/egui).
   (`Daft_Punk_-_Get_Lucky_(Official_Video)_[HD].mp3` becomes *Get Lucky* by
   *Daft Punk*).
 - **Covers** from the song itself, its folder, or online (iTunes, Deezer, MusicBrainz).
+  Or your own: a small button on the big cover takes a picture from your computer or
+  a link, and that picture stays the song's cover until you change it.
 - **Timed lyrics** that follow the song, from a `.lrc` file next to it, saved ones,
   lyrics stored inside the song file, or online (LRCLIB, YouTube Music, Genius, KuGou,
   NetEase, and Tekstovi.net for songs from Serbia, Croatia, Bosnia and around). What's
@@ -68,7 +70,7 @@ pencil, Tidy file names, and deleting (to the Trash).
 | `loudness.json` | How loud each song is, measured once |
 | `wikipedia.json` | What Wikipedia said about each song |
 | `tags.json` | What each song file says about itself, so starting doesn't read every file again (safe to delete) |
-| `covers/`, `lyrics/` | Covers found online, lyrics you saved |
+| `covers/`, `lyrics/` | Covers found online and pictures you picked yourself (`custom-…`), lyrics you saved |
 | `lyrics-cache/` | Lyrics found online, so each song is looked up once (safe to delete) |
 | `last-rename.json` | The last renames, for "Undo last rename" |
 | `backups/` | The library as it was before each import |
@@ -96,6 +98,20 @@ in `lyrics-cache/` ("nothing found" is asked again after 30 days), and the next 
 lyrics are fetched while the current one plays. Picking "Best match" in the menu above
 the lyrics looks everywhere again; picking a source there uses only that one.
 
+Next to "Lyrics" there are two small buttons. The folder opens the lyrics folder in
+the file manager. The page with a plus adds **blank lyrics** for the song that's
+playing: a file named like the song with one line, "♪ Instrumental ♪", shown for the
+whole song. A small warning asks first, because lyrics saved for the song before are
+replaced. The file is yours to change: lines like `[01:23.45] Words` are timed lyrics,
+lines without times are plain ones.
+
+**YouTube captions (CC)…**, the last entry of the menu above the lyrics, takes a link
+to a video and makes its captions the song's timed lyrics (through yt-dlp, the program
+that also downloads songs). Captions somebody wrote are used first, in the video's own
+language when there are several; otherwise the ones YouTube makes by listening. They're
+saved in the lyrics folder; when the song has saved lyrics already they're only shown,
+and Save replaces the old ones.
+
 ## Building
 
 Needs [Rust](https://rustup.rs) (1.91 or newer), the ALSA headers
@@ -120,12 +136,12 @@ left out by default:
 | `src/library.rs` | Finding songs, reading tags (and remembering them), noticing changes |
 | `src/names.rs` | How songs get their names |
 | `src/store.rs` | `library.json`, settings, preferences |
-| `src/covers.rs` | Covers from the file, its folder, or online |
+| `src/covers.rs` | Covers from the file, its folder, or online, and the ones you pick yourself |
 | `src/lyrics.rs` | Lyrics: sources, remembering what was found, timing, tapping along, saving |
 | `src/player.rs`, `src/analysis.rs`, `src/loudness.rs` | Sound, the equalizer, Even volume |
 | `src/edit.rs` | Changing files: tags, renaming with undo, the Trash |
 | `src/wiki.rs` | Albums and genres from Wikipedia (English, then Serbian, Croatian, Bosnian, Serbo-Croatian) |
-| `src/downloads.rs` | Downloads with yt-dlp |
+| `src/downloads.rs` | Downloads with yt-dlp, captions as lyrics |
 | `src/transfer.rs` | Export and import |
 | `src/media.rs` | Media keys and the desktop's media controls |
 | `src/theme.rs`, `src/genres.rs` | The 13 themes, genre names |

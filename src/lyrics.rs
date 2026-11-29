@@ -30,6 +30,9 @@ pub const SOURCES: [(&str, &str); 9] = [
     ("tekstovi", "Tekstovi.net"),
 ];
 
+// What "Add blank lyrics" puts in a song's file: one line, for the whole song
+pub const BLANK: &str = "[00:00.00]♪ Instrumental ♪";
+
 pub fn source_name(id: &str) -> String {
     SOURCES.iter().find(|(source, _)| *source == id).map_or(id.to_string(), |(_, name)| name.to_string())
 }

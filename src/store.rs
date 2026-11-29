@@ -46,6 +46,7 @@ pub struct Record {
     pub favorite: Option<String>,    // when it got its heart (so the newest favorites come first)
     pub plays: u64,
     pub lyrics: Option<String>,      // the lyrics source picked for this song
+    pub cover: Option<String>,       // a picture you picked yourself (a file in the covers folder)
     pub added: Option<u64>,          // when the file came into the folder (milliseconds)
     pub edited: Vec<String>,         // the names you changed yourself
     pub other: Map<String, Value>,
@@ -67,11 +68,12 @@ impl Record {
         record.favorite = text("favorite");
         record.plays = map.get("plays").and_then(Value::as_f64).map_or(0, |n| n.max(0.0) as u64);
         record.lyrics = text("lyrics");
+        record.cover = text("cover");
         record.added = map.get("added").and_then(Value::as_f64).map(|n| n.max(0.0) as u64);
         record.edited = map.get("edited").and_then(Value::as_array).map_or(Vec::new(), |list| {
             list.iter().filter_map(Value::as_str).map(str::to_string).collect()
         });
-        const KNOWN: [&str; 10] = ["file", "title", "artist", "album", "genres", "favorite", "plays", "lyrics", "added", "edited"];
+        const KNOWN: [&str; 11] = ["file", "title", "artist", "album", "genres", "favorite", "plays", "lyrics", "cover", "added", "edited"];
         for (key, value) in map {
             if !KNOWN.contains(&key.as_str()) {
                 record.other.insert(key.clone(), value.clone());
@@ -96,6 +98,7 @@ impl Record {
         put("favorite", self.favorite.clone().map(Value::from));
         put("plays", (self.plays > 0).then(|| Value::from(self.plays)));
         put("lyrics", self.lyrics.clone().map(Value::from));
+        put("cover", self.cover.clone().map(Value::from));
         put("added", self.added.map(Value::from));
         put("edited", (!self.edited.is_empty()).then(|| Value::from(self.edited.clone())));
         for (key, value) in &self.other {

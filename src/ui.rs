@@ -148,6 +148,9 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
 
     search_results(app, ctx, theme);
     lyrics_menu(app, ctx, theme);
+    blank_warning(app, ctx, theme);
+    cover_window(app, ctx, theme);
+    captions_window(app, ctx, theme);
     edit_window(app, ctx, theme);
     tidy_window(app, ctx, theme);
     delete_window(app, ctx, theme);
@@ -208,7 +211,7 @@ fn paint_background(app: &mut App, ctx: &egui::Context, t: &Theme) {
 
 fn keyboard(app: &mut App, ctx: &egui::Context) {
     // No shortcuts while you type, or while a window is open (Space belongs to its fields)
-    let window_open = app.editing.is_some() || app.tidy.is_some() || app.deleting.is_some() || app.duplicates.is_some() || app.welcome.is_some() || app.wiki_open || app.import_pending.is_some() || app.downloads.open;
+    let window_open = app.editing.is_some() || app.tidy.is_some() || app.deleting.is_some() || app.duplicates.is_some() || app.welcome.is_some() || app.wiki_open || app.import_pending.is_some() || app.downloads.open || app.cover_form.is_some() || app.captions_form.is_some();
     let typing = ctx.wants_keyboard_input() || ctx.memory(|m| m.focused().is_some()) || window_open;
     ctx.input(|input| {
         for event in &input.events {
@@ -1005,6 +1008,21 @@ fn now_playing(app: &mut App, ui: &mut Ui, t: &Theme) {
         let shadow = egui::Shadow { offset: [0, 18], blur: 48, spread: 0, color: Color32::from_black_alpha(if t.dark { 120 } else { 55 }) };
         ui.painter().add(shadow.as_shape(rect, CornerRadius::same(22)));
         paint_cover(ui.painter(), t, texture.as_ref(), rect, 22);
+        // Your own picture: a small button in the corner, always there when no cover was
+        // found, and when the mouse is over a cover (to change it)
+        let missing = app.textures.get(&id).is_some_and(|c| c.none);
+        if missing || ui.rect_contains_pointer(rect) {
+            let spot = Rect::from_center_size(rect.max - Vec2::splat(30.0), Vec2::splat(36.0));
+            let response = ui.interact(spot, ui.id().with("own-cover"), Sense::click());
+            let fill = if texture.is_some() { Color32::from_black_alpha(if response.hovered() { 200 } else { 140 }) } else if response.hovered() { t.accent } else { t.surface };
+            let color = if texture.is_some() { Color32::WHITE } else if response.hovered() { t.on_accent } else { t.accent };
+            ui.painter().circle_filled(spot.center(), 18.0, fill);
+            ui.painter().text(spot.center(), Align2::CENTER_CENTER, icon::IMAGE, icons(19.0), color);
+            let tip = if texture.is_some() { "Change this song's cover" } else { "Add a cover: a picture from this computer, or a link" };
+            if response.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                app.open_cover_form(&id);
+            }
+        }
         ui.add_space(22.0);
 
         ui.add(egui::Label::new(RichText::new(&title).font(bold(30.0))).wrap().halign(Align::Center));
@@ -1195,6 +1213,17 @@ fn lyrics_card(app: &mut App, ui: &mut Ui, t: &Theme) {
         ui.horizontal(|ui| {
             ui.set_height(30.0);
             heading(ui, t, "Lyrics");
+            ui.spacing_mut().item_spacing.x = 2.0;
+            if icon_button(ui, t, icon::FOLDER_OPEN, 26.0, t.muted, "Open the lyrics folder").clicked() {
+                app.open_lyrics_folder();
+            }
+            if has_song {
+                let response = icon_button(ui, t, icon::FILE_PLUS, 26.0, t.muted, "Add blank lyrics for this song: \"♪ Instrumental ♪\", in a file in the lyrics folder that you can change");
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("blank-button"), response.rect));
+                if response.clicked() {
+                    app.blank_asking = !app.blank_asking; // (a small warning first, right under the button)
+                }
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if !has_song {
                     return;
@@ -1383,6 +1412,7 @@ fn lyrics_menu(app: &mut App, ctx: &egui::Context, t: &Theme) {
     let button: Rect = ctx.data(|d| d.get_temp(egui::Id::new("lyrics-button"))).unwrap_or(Rect::NOTHING);
     let choice = app.current.as_ref().and_then(|id| app.library.get(id)).and_then(|record| record.lyrics.clone());
     let mut picked: Option<Option<&str>> = None;
+    let mut captions = false;
     let area = egui::Area::new(egui::Id::new("lyrics-menu"))
         .order(egui::Order::Foreground)
         .pivot(Align2::RIGHT_TOP)
@@ -1399,13 +1429,148 @@ fn lyrics_menu(app: &mut App, ctx: &egui::Context, t: &Theme) {
                         picked = Some(Some(id));
                     }
                 }
+                ui.separator();
+                let item = ui.scope(|ui| menu_item(ui, t, "YouTube captions (CC)…", false)).inner;
+                if item.on_hover_text("Lyrics from a video's captions: paste its link").clicked() {
+                    captions = true;
+                }
             });
         });
-    if let Some(source) = picked {
+    if captions {
+        app.lyrics_menu_open = false;
+        app.open_captions_form();
+    } else if let Some(source) = picked {
         app.lyrics_menu_open = false;
         app.pick_lyrics_source(source);
     } else if area.response.clicked_elsewhere() && !ctx.input(|i| i.pointer.interact_pos().is_some_and(|p| button.contains(p))) {
         app.lyrics_menu_open = false;
+    }
+}
+
+// The warning under the blank lyrics button: adding them replaces the song's lyrics
+fn blank_warning(app: &mut App, ctx: &egui::Context, t: &Theme) {
+    if !app.blank_asking {
+        return;
+    }
+    if app.current.is_none() {
+        app.blank_asking = false;
+        return;
+    }
+    let button: Rect = ctx.data(|d| d.get_temp(egui::Id::new("blank-button"))).unwrap_or(Rect::NOTHING);
+    let (mut add, mut cancel) = (false, false);
+    let area = egui::Area::new(egui::Id::new("blank-warning"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pos2(button.min.x - 8.0, button.max.y + 6.0))
+        .show(ctx, |ui| {
+            Frame::popup(ui.style()).inner_margin(Margin::same(12)).show(ui, |ui| {
+                ui.set_width(236.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(icon::WARNING).font(icons(18.0)).color(t.warning));
+                    ui.label(RichText::new("Add blank lyrics?").font(semibold(14.0)));
+                });
+                ui.add_space(2.0);
+                ui.label(RichText::new("This song's current lyrics (if any) will be replaced by \"♪ Instrumental ♪\".").font(regular(12.5)).color(t.muted));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let small = |text: &str, fill: Color32, color: Color32| egui::Button::new(RichText::new(text).font(semibold(12.5)).color(color)).fill(fill).corner_radius(CornerRadius::same(14)).min_size(vec2(0.0, 28.0));
+                    add = ui.add(small("Replace", t.accent, t.on_accent)).clicked();
+                    cancel = ui.add(small("Cancel", t.hover, t.text)).clicked();
+                });
+            });
+        });
+    let outside = area.response.clicked_elsewhere() && !ctx.input(|i| i.pointer.interact_pos().is_some_and(|p| button.contains(p)));
+    if add {
+        app.blank_asking = false;
+        app.add_blank_lyrics();
+    } else if cancel || outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.blank_asking = false;
+    }
+}
+
+// A link field with its button next to it; true when the button (or Enter) was pressed
+fn link_row(ui: &mut Ui, t: &Theme, link: &mut String, button: &str, busy_text: &str, busy: bool) -> bool {
+    ui.horizontal(|ui| {
+        let width = ui.available_width() - 150.0;
+        let response = ui.add_enabled(!busy, egui::TextEdit::singleline(link).hint_text("https://…").desired_width(width).font(regular(14.5)).margin(vec2(10.0, 8.0)));
+        let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        (primary_button(ui, t, if busy { busy_text } else { button }, !busy && !link.trim().is_empty()) || enter) && !busy
+    })
+    .inner
+}
+
+// The button on the big cover: your own picture for this song, from a file or a link
+fn cover_window(app: &mut App, ctx: &egui::Context, t: &Theme) {
+    let Some(form) = app.cover_form.as_ref() else { return };
+    let id = form.id.clone();
+    let title = app.song(&id).map_or(String::new(), |song| song.title.clone());
+    let own = app.has_own_cover(&id);
+    let (mut file, mut link, mut automatic, mut cancel) = (false, false, false, false);
+    egui::Modal::new(egui::Id::new("cover")).frame(window_frame(ctx, t)).backdrop_color(Color32::from_black_alpha(90)).show(ctx, |ui| {
+        ui.set_width(460.0);
+        let Some(form) = app.cover_form.as_mut() else { return };
+        ui.label(RichText::new(format!("Cover for \"{title}\"")).font(bold(20.0)));
+        ui.add_space(6.0);
+        ui.label(RichText::new("Pick a picture from this computer, or paste a link to one. It stays this song's cover until you change it here.").color(t.muted));
+        ui.add_space(12.0);
+        if ui.add_enabled(!form.busy, egui::Button::new(with_icon(icon::FOLDER_OPEN, "Pick a picture…", semibold(14.0), t.text)).fill(t.hover).corner_radius(CornerRadius::same(18)).min_size(vec2(0.0, 36.0))).clicked() {
+            file = true;
+        }
+        ui.add_space(10.0);
+        ui.label(RichText::new("Or a link to a picture").font(semibold(12.0)).color(t.muted));
+        link = link_row(ui, t, &mut form.link, "Use this link", "Getting it…", form.busy);
+        if let Some(error) = &form.error {
+            ui.add_space(6.0);
+            ui.label(RichText::new(error).color(t.danger));
+        }
+        ui.add_space(16.0);
+        ui.horizontal(|ui| {
+            cancel = plain_button(ui, t, "Cancel");
+            if own {
+                automatic = plain_button(ui, t, "Back to the automatic cover");
+            }
+        });
+    });
+    if file {
+        app.cover_from_file();
+    } else if link {
+        app.cover_from_link();
+    } else if automatic {
+        app.remove_own_cover(&id);
+    } else if cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.cover_form = None;
+    }
+}
+
+// "YouTube captions (CC)" in the lyrics menu: the video's link
+fn captions_window(app: &mut App, ctx: &egui::Context, t: &Theme) {
+    let Some(form) = app.captions_form.as_ref() else { return };
+    let title = app.song(&form.id).map_or(String::new(), |song| song.title.clone());
+    let has_tool = app.downloads.tools.yt_dlp.is_some();
+    let (mut get, mut cancel) = (false, false);
+    egui::Modal::new(egui::Id::new("captions")).frame(window_frame(ctx, t)).backdrop_color(Color32::from_black_alpha(90)).show(ctx, |ui| {
+        ui.set_width(460.0);
+        let Some(form) = app.captions_form.as_mut() else { return };
+        ui.label(RichText::new("Lyrics from YouTube captions").font(bold(20.0)));
+        ui.add_space(6.0);
+        if has_tool {
+            ui.label(RichText::new(format!("Paste the link to a video of \"{title}\" that has captions (CC). They become this song's timed lyrics, saved in the lyrics folder. \
+                Captions somebody wrote are used first, then the ones YouTube makes by listening.")).color(t.muted));
+            ui.add_space(10.0);
+            get = link_row(ui, t, &mut form.link, "Get captions", "Getting them…", form.busy);
+        } else {
+            ui.label(RichText::new("This uses yt-dlp, the program that also downloads songs. Open \"Download\" at the top and press \"Get them\" once, then come back here.").color(t.muted));
+        }
+        if let Some(error) = &form.error {
+            ui.add_space(6.0);
+            ui.label(RichText::new(error).color(t.danger));
+        }
+        ui.add_space(16.0);
+        cancel = plain_button(ui, t, if has_tool { "Cancel" } else { "Close" });
+    });
+    if get {
+        app.get_captions();
+    } else if cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.captions_form = None;
     }
 }
 
