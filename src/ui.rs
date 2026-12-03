@@ -280,7 +280,10 @@ fn paint_cover(painter: &egui::Painter, t: &Theme, texture: Option<&egui::Textur
         }
         None => {
             painter.rect_filled(rect, radius, t.accent_soft);
-            painter.text(rect.center(), Align2::CENTER_CENTER, icon::MUSIC_NOTE, icons(rect.width() * 0.42), t.accent);
+            // (in steps of 16 px: every size of a letter takes room in egui's font texture,
+            // so sizes that follow the window's size would fill it up)
+            let size = ((rect.width() * 0.42) / 16.0).round().max(1.0) * 16.0;
+            painter.text(rect.center(), Align2::CENTER_CENTER, icon::MUSIC_NOTE, icons(size), t.accent);
         }
     }
 }
@@ -1326,7 +1329,10 @@ fn timed_lyrics(app: &mut App, ui: &mut Ui, t: &Theme, height: f32) {
             // before it fades back (instead of switching in one frame)
             let glow = ui.ctx().animate_bool_with_time_and_easing(
                 ui.id().with(("lyric-line", &view.id, index)), is_active, 0.45, egui::emath::easing::cubic_in_out);
-            let size = 16.0 + 2.0 * glow;
+            // (in half-point steps: each exact size is drawn into egui's font texture anew, and
+            // a smooth 16 -> 18 would add a new size every frame until the texture overflows
+            // and the letters on screen get mixed up)
+            let size = 16.0 + (glow * 4.0).round() * 0.5;
             let rich = if Some(index) == next {
                 RichText::new(format!("▶ {text}")).font(bold(18.0)).color(t.accent) // tap when this one starts
             } else {
