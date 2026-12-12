@@ -1,4 +1,5 @@
-// Cover pictures. A song's cover comes from, in this order:
+// Cover pictures. A picture you picked yourself for a song (the button on the big cover:
+// a file or a link) always wins. Otherwise a song's cover comes from, in this order:
 //   1. the picture stored inside its file,
 //   2. a picture in its folder (cover.jpg, folder.jpg...),
 //   3. online: iTunes, then Deezer, then MusicBrainz. Found covers are kept in the
@@ -26,6 +27,7 @@ pub const SMALL: u32 = 96; // lists and the player bar
 pub struct Request {
     pub id: String,
     pub path: PathBuf,
+    pub custom: Option<PathBuf>, // the picture you picked for this song
     pub folder_image: Option<PathBuf>,
     pub artist: String, // empty when unknown: then nothing is looked up online
     pub album: String,  // empty unless the album is really known
@@ -80,7 +82,8 @@ impl Covers {
         let (line, next, send_files, wake_files) = (files.clone(), online.clone(), send.clone(), wake.clone());
         std::thread::spawn(move || loop {
             let request = line.take();
-            let bytes = embedded_picture(&request.path).or_else(|| request.folder_image.as_ref().and_then(|p| std::fs::read(p).ok()));
+            let own = request.custom.as_ref().and_then(|p| std::fs::read(p).ok());
+            let bytes = own.or_else(|| embedded_picture(&request.path)).or_else(|| request.folder_image.as_ref().and_then(|p| std::fs::read(p).ok()));
             match bytes.as_deref().and_then(|bytes| decode(bytes, request.big)) {
                 Some((big, backdrop, small)) => {
                     let _ = send_files.send(crate::app::Event::Cover(Cover { id: request.id, big, backdrop, small: Some(small) }));
@@ -145,6 +148,33 @@ fn decode(bytes: &[u8], want_big: bool) -> Option<(Option<ColorImage>, Option<Co
 fn backdrop(image: &image::DynamicImage) -> ColorImage {
     let small = image.resize_exact(48, 48, image::imageops::FilterType::Triangle).blur(5.0).to_rgba8();
     ColorImage::from_rgba_unmultiplied([48, 48], small.as_raw())
+}
+
+// ---------- Your own pictures ----------
+
+// Keeps a picture you picked in the covers folder (as "custom-….jpg", exactly as it
+// came) and says its file name. Err when it isn't a picture the player can show.
+pub fn save_custom(dir: &Path, bytes: &[u8]) -> Result<String, String> {
+    let format = image::guess_format(bytes).map_err(|_| "That isn't a picture the player can show (JPEG, PNG, WebP and GIF work).".to_string())?;
+    image::load_from_memory(bytes).map_err(|e| format!("That picture couldn't be read: {e}"))?;
+    let name = format!("custom-{}.{}", &sha1_smol::Sha1::from(bytes).digest().to_string()[..16], format.extensions_str().first().unwrap_or(&"img"));
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join(&name), bytes).map_err(|e| e.to_string())?;
+    Ok(name)
+}
+
+// The picture a link points at (20 MB at most)
+pub fn from_link(link: &str) -> Result<Vec<u8>, String> {
+    if !link.starts_with("http://") && !link.starts_with("https://") {
+        return Err("A link starts with http:// or https://".into());
+    }
+    let response = agent().get(link).call().map_err(|e| match e {
+        ureq::Error::Status(code, _) => format!("The site answered with error {code}."),
+        other => format!("Couldn't reach that link: {other}"),
+    })?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(response.into_reader(), 20 * 1024 * 1024), &mut bytes).map_err(|e| e.to_string())?;
+    Ok(bytes)
 }
 
 // ---------- Online ----------
