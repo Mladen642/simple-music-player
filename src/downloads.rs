@@ -182,77 +182,6 @@ pub fn check(tools: &Tools, link: &str) -> Result<(String, Vec<Entry>), String> 
     }
 }
 
-// ---------- Captions (CC) as lyrics ----------
-
-// A video's captions as timed lyrics (.lrc text). Captions somebody wrote win over
-// the ones YouTube makes by listening; of several languages, the video's own wins.
-pub fn captions(tools: &Tools, link: &str) -> Result<String, String> {
-    let failed = |output: &std::process::Output, fallback: &str| {
-        let message = String::from_utf8_lossy(&output.stderr);
-        message.lines().rev().find(|l| l.contains("ERROR")).unwrap_or(fallback).replace("ERROR: ", "").chars().take(200).collect::<String>()
-    };
-    // 1. Which captions are there?
-    let output = tools.command().args(["-J", "--no-playlist", "--no-warnings", link]).output().map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err(failed(&output, "yt-dlp couldn't read that link."));
-    }
-    let info: Value = serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
-    let Some((language, automatic)) = pick_captions(&info) else {
-        return Err("This video has no captions.".into());
-    };
-    // 2. Get them (in YouTube's own "json3" form: one entry per line, with its time)
-    let dir = std::env::temp_dir().join(format!("music-player-cc-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let output = tools.command()
-        .args(["--skip-download", "--no-playlist", "--no-warnings", if automatic { "--write-auto-subs" } else { "--write-subs" }, "--sub-format", "json3", "--sub-langs", &language])
-        .arg("-o").arg(dir.join("cc.%(ext)s")).arg(link)
-        .output().map_err(|e| e.to_string())?;
-    let file = std::fs::read_dir(&dir).ok().and_then(|mut entries| entries.find_map(|e| e.ok().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json3"))));
-    let text = file.and_then(|file| std::fs::read_to_string(file).ok());
-    let _ = std::fs::remove_dir_all(&dir);
-    let Some(text) = text else {
-        return Err(failed(&output, "The captions couldn't be downloaded."));
-    };
-    let lrc = captions_to_lrc(&text);
-    if lrc.is_empty() { Err("The captions are empty.".into()) } else { Ok(lrc) }
-}
-
-// (language, made by YouTube?) of the captions to use, from what yt-dlp says about a video
-fn pick_captions(info: &Value) -> Option<(String, bool)> {
-    let own = info.get("language").and_then(Value::as_str).unwrap_or("");
-    let languages = |key: &str| -> Vec<String> {
-        info.get(key).and_then(Value::as_object).map_or(Vec::new(), |map| map.keys().filter(|k| *k != "live_chat").cloned().collect())
-    };
-    let same = |language: &String| !own.is_empty() && (language == own || language.split('-').next() == own.split('-').next());
-    let written = languages("subtitles");
-    if let Some(language) = written.iter().find(|l| same(l)).or(written.first()) {
-        return Some((language.clone(), false));
-    }
-    // YouTube's own: "xx-orig" is the language that's sung; the rest are machine translations
-    let made = languages("automatic_captions");
-    made.iter().find(|l| l.ends_with("-orig")).or_else(|| made.iter().find(|l| same(l))).or_else(|| made.iter().find(|l| *l == "en")).map(|l| (l.clone(), true))
-}
-
-// YouTube's "json3" captions as .lrc lines: "[01:23.45]Some words"
-fn captions_to_lrc(json: &str) -> String {
-    let Ok(data) = serde_json::from_str::<Value>(json) else { return String::new() };
-    let mut lines: Vec<(f64, String)> = Vec::new();
-    for event in data.get("events").and_then(Value::as_array).map_or(&[][..], Vec::as_slice) {
-        let Some(start) = event.get("tStartMs").and_then(Value::as_f64) else { continue };
-        let words: String = event.get("segs").and_then(Value::as_array).map_or(String::new(), |segs| {
-            segs.iter().filter_map(|seg| seg.get("utf8").and_then(Value::as_str)).collect()
-        });
-        let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
-        // (captions made by YouTube repeat lines as they scroll, and have empty entries in between)
-        if words.is_empty() || lines.last().is_some_and(|(_, last)| *last == words) {
-            continue;
-        }
-        lines.push((start, words));
-    }
-    lines.iter().map(|(start, words)| format!("[{}]{words}", crate::lyrics::lrc_time(*start))).collect::<Vec<_>>().join("\n")
-}
-
 // ---------- Downloading ----------
 
 #[derive(Clone, PartialEq, Debug)]
@@ -356,63 +285,51 @@ pub fn cancel(running: &Running) {
 
 #[cfg(test)]
 mod tests {
+    // Songs served by a local web server: checked, downloaded, named and tagged. An
+    // .m4a and an .mp3 are kept as they are; an .opus (which the player can't play) is
+    // made into an mp3. (Runs only when the tools are in /tmp/rt/data4/bin)
     #[test]
-    fn captions_become_lyrics() {
-        // Written captions, and YouTube's own (which have empty "append" entries between lines)
-        let json = r#"{"events":[
-            {"tStartMs":0,"dDurationMs":900,"id":1},
-            {"tStartMs":12340,"dDurationMs":3000,"segs":[{"utf8":"First line\nof the song"}]},
-            {"tStartMs":15000,"aAppend":1,"segs":[{"utf8":"\n"}]},
-            {"tStartMs":83450,"segs":[{"utf8":"second"},{"utf8":" line","tOffsetMs":400}]},
-            {"tStartMs":85000,"segs":[{"utf8":"second line"}]}
-        ]}"#;
-        assert_eq!(super::captions_to_lrc(json), "[00:12.34]First line of the song\n[01:23.45]second line");
-        assert_eq!(crate::lyrics::parse_lrc(&super::captions_to_lrc(json)).len(), 2);
-        assert_eq!(super::captions_to_lrc("not captions"), "");
-
-        let pick = |info: &str| super::pick_captions(&serde_json::from_str(info).unwrap());
-        assert_eq!(pick(r#"{"language":"sr","subtitles":{"en":[],"sr":[],"live_chat":[]},"automatic_captions":{"sr-orig":[]}}"#), Some(("sr".into(), false)));
-        assert_eq!(pick(r#"{"subtitles":{"live_chat":[]},"automatic_captions":{"de":[],"en":[],"en-orig":[]}}"#), Some(("en-orig".into(), true)));
-        assert_eq!(pick(r#"{"subtitles":{},"automatic_captions":{}}"#), None);
-    }
-
-    // A song served by a local web server: checked, downloaded, named and tagged. An
-    // .m4a or .mp3 is kept as it is (not converted); any other kind becomes an mp3.
-    // Needs yt-dlp and ffmpeg on the PATH, python3, and an audio file:
-    //   MUSIC_PLAYER_TEST_AUDIO=some.m4a cargo test -- --ignored
-    #[test]
-    #[ignore]
     fn a_download() {
-        let audio = std::path::PathBuf::from(std::env::var("MUSIC_PLAYER_TEST_AUDIO").expect("MUSIC_PLAYER_TEST_AUDIO"));
-        let tools = super::Tools::find(&std::env::temp_dir().join("no-own-tools"));
-        assert!(tools.ready(), "yt-dlp and ffmpeg are needed on the PATH");
-        let dir = audio.parent().unwrap().to_string_lossy().to_string();
-        let mut server = std::process::Command::new("python3").args(["-m", "http.server", "8899", "-d", &dir])
-            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        let tools = super::Tools::find(std::path::Path::new("/tmp/rt/data4"));
+        if !tools.ready() || !std::path::Path::new("/tmp/rt/dlsrc").exists() {
+            return;
+        }
+        let mut server = std::process::Command::new("python3").args(["-m", "http.server", "8899", "-d", "/tmp/rt/dlsrc"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(800));
-        let link = format!("http://127.0.0.1:8899/{}", audio.file_name().unwrap().to_string_lossy());
-        let (_, mut entries) = super::check(&tools, &link).unwrap();
-        entries[0].artist = "Test Artist".into();
-        entries[0].title = "Test Song (Official Video)".into();
-        let out = std::env::temp_dir().join("download-test");
-        let _ = std::fs::remove_dir_all(&out);
-        std::fs::create_dir_all(&out).unwrap();
-        let seen = std::sync::Mutex::new(Vec::new());
-        let first = super::download(&tools, &out, 0, &entries[0], &super::Running::default(), &|s| seen.lock().unwrap().push(s));
-        // Once more: the name is never used twice
-        let second = super::download(&tools, &out, 1, &entries[0], &super::Running::default(), &|_| {});
+        let out = std::path::Path::new("/tmp/rt/dlout");
+        let _ = std::fs::remove_dir_all(out);
+        std::fs::create_dir_all(out).unwrap();
+        let mut results = Vec::new();
+        for (source, title) in [("song.m4a", "Test Song (Official Video)"), ("song.mp3", "Second Song"), ("song.opus", "Third Song"), ("song.m4a", "Second Song")] {
+            if !std::path::Path::new("/tmp/rt/dlsrc").join(source).exists() {
+                continue;
+            }
+            let (playlist, mut entries) = super::check(&tools, &format!("http://127.0.0.1:8899/{source}")).unwrap();
+            println!("playlist {playlist:?}, entries: {:?}", entries.iter().map(|e| (&e.artist, &e.title)).collect::<Vec<_>>());
+            entries[0].artist = "Test Artist".into();
+            entries[0].title = title.into();
+            let running = super::Running::default();
+            let seen = std::sync::Mutex::new(Vec::new());
+            let state = super::download(&tools, out, 0, &entries[0], &running, &|s| seen.lock().unwrap().push(format!("{s:?}")));
+            println!("{source}: {state:?}, states: {:?}", seen.lock().unwrap());
+            let converted = seen.lock().unwrap().iter().any(|s| s == "Converting");
+            results.push((source, state.clone(), converted));
+            if let super::State::Done(name) = state {
+                let (tags, duration, _) = crate::library::read_tags(&out.join(&name));
+                assert_eq!((tags.artist.as_str(), tags.title.as_str()), ("Test Artist", title));
+                assert!(duration > 5.0);
+                assert!(rodio::Decoder::try_from(std::fs::File::open(out.join(&name)).unwrap()).is_ok(), "{name} plays");
+            }
+        }
         server.kill().unwrap();
-        let kind = audio.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        let kept = super::SAVED_AS.contains(&kind.as_str());
-        let saved_as = if kept { kind.as_str() } else { "mp3" };
-        assert_eq!(first, super::State::Done(format!("Test Artist - Test Song.{saved_as}")));
-        assert_eq!(second, super::State::Done(format!("Test Artist - Test Song (2).{saved_as}")));
-        assert_eq!(seen.lock().unwrap().contains(&super::State::Converting), !kept, "converted only when it has to be");
-        let file = out.join(format!("Test Artist - Test Song.{saved_as}"));
-        let (tags, duration, _) = crate::library::read_tags(&file);
-        assert_eq!((tags.artist.as_str(), tags.title.as_str()), ("Test Artist", "Test Song (Official Video)"));
-        assert!(duration > 0.0);
-        assert!(rodio::Decoder::try_from(std::fs::File::open(&file).unwrap()).is_ok(), "the player can play it");
-        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 2, "nothing left over");
+        let done = |name: &str| super::State::Done(name.into());
+        // m4a and mp3 as they were (not converted); the name is never used twice, whatever the kind
+        assert_eq!(results[0], ("song.m4a", done("Test Artist - Test Song.m4a"), false));
+        assert_eq!(results[1], ("song.mp3", done("Test Artist - Second Song.mp3"), false));
+        assert_eq!(results[2], ("song.opus", done("Test Artist - Third Song.mp3"), true));
+        assert_eq!(results[3], ("song.m4a", done("Test Artist - Second Song (2).m4a"), false));
+        let mut files: Vec<String> = std::fs::read_dir(out).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        files.sort();
+        assert_eq!(files.len(), 4, "leftovers: {files:?}");
     }
 }

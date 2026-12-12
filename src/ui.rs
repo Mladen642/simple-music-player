@@ -149,6 +149,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
     search_results(app, ctx, theme);
     lyrics_menu(app, ctx, theme);
     blank_warning(app, ctx, theme);
+    about_window(app, ctx, theme);
     cover_window(app, ctx, theme);
     captions_window(app, ctx, theme);
     edit_window(app, ctx, theme);
@@ -211,7 +212,7 @@ fn paint_background(app: &mut App, ctx: &egui::Context, t: &Theme) {
 
 fn keyboard(app: &mut App, ctx: &egui::Context) {
     // No shortcuts while you type, or while a window is open (Space belongs to its fields)
-    let window_open = app.editing.is_some() || app.tidy.is_some() || app.deleting.is_some() || app.duplicates.is_some() || app.welcome.is_some() || app.wiki_open || app.import_pending.is_some() || app.downloads.open || app.cover_form.is_some() || app.captions_form.is_some();
+    let window_open = app.editing.is_some() || app.tidy.is_some() || app.deleting.is_some() || app.duplicates.is_some() || app.welcome.is_some() || app.wiki_open || app.import_pending.is_some() || app.downloads.open || app.cover_form.is_some() || app.captions_form.is_some() || app.about_open;
     let typing = ctx.wants_keyboard_input() || ctx.memory(|m| m.focused().is_some()) || window_open;
     ctx.input(|input| {
         for event in &input.events {
@@ -343,8 +344,14 @@ fn gradient_rect(painter: &egui::Painter, rect: Rect, left: Color32, right: Colo
 fn top_bar(app: &mut App, ui: &mut Ui, t: &Theme) {
     ui.horizontal(|ui| {
         ui.set_height(40.0);
-        ui.label(RichText::new(icon::MUSIC_NOTE).font(icons(22.0)).color(t.accent));
-        ui.label(RichText::new("Music Player").font(bold(17.0)));
+        // The note and the name: a click shows what the player is and can do
+        let note = ui.add(egui::Label::new(RichText::new(icon::MUSIC_NOTE).font(icons(22.0)).color(t.accent)).selectable(false).sense(Sense::click()));
+        let name = ui.add(egui::Label::new(RichText::new("Music Player").font(bold(17.0))).selectable(false).sense(Sense::click()));
+        for response in [note, name] {
+            if response.on_hover_text("About Music Player").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                app.about_open = true;
+            }
+        }
         ui.add_space(10.0);
         // Download: shows how it's going while songs download
         let active = app.downloads.active();
@@ -639,24 +646,18 @@ fn favorites_card(app: &mut App, ui: &mut Ui, t: &Theme) {
 
 fn stats_card(app: &mut App, ui: &mut Ui, t: &Theme) {
     card(ui, t, |ui| {
-        let plays: u64 = app.library.songs.values().map(|r| r.plays).sum();
-        ui.horizontal(|ui| {
-            heading(ui, t, "Statistics");
-            if plays > 0 {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(plural(plays as usize, "play")).font(regular(12.0)).color(t.muted));
-                });
-            }
-        });
+        heading(ui, t, "Statistics");
         ui.add_space(6.0);
         let by_genre = app.prefs.stats_genres;
         let known = |bars: &[crate::app::Bar]| bars.iter().filter(|bar| !bar.key.is_empty()).count();
-        let middle = if by_genre { (known(&app.stats.genres), "genres") } else { (known(&app.stats.artists), "artists") };
+        let middle = if by_genre { (known(&app.stats.genres).to_string(), "genres") } else { (known(&app.stats.artists).to_string(), "artists") };
+        // Songs, artists (or genres), and how long all the music is together
+        let length = crate::app::format_length(app.stats.seconds);
         ui.columns(3, |columns| {
-            for (column, (number, label)) in columns.iter_mut().zip([(app.stats.songs, "songs"), middle, (app.stats.albums, "albums")]) {
+            for (column, (number, label)) in columns.iter_mut().zip([(app.stats.songs.to_string(), "songs"), middle, length]) {
                 Frame::NONE.fill(t.hover).corner_radius(CornerRadius::same(12)).inner_margin(Margin::symmetric(10, 8)).show(column, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(RichText::new(number.to_string()).font(bold(20.0)));
+                    ui.add(egui::Label::new(RichText::new(number).font(bold(20.0))).truncate());
                     ui.label(RichText::new(label).font(regular(11.5)).color(t.muted));
                 });
             }
@@ -1183,19 +1184,89 @@ fn even_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
 
 // The equalizer: bars rising from the middle line, in the theme's two accent colors;
 // small dots while it's quiet
-fn equalizer(app: &App, ui: &mut Ui, t: &Theme, width: f32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
+fn equalizer(app: &mut App, ui: &mut Ui, t: &Theme, width: f32) {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 40.0), Sense::click());
+    if response.on_hover_text("Click for another look").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        app.prefs.visualizer = (app.prefs.visualizer + 1) % 5;
+    }
     let painter = ui.painter();
+    let levels = &app.spectrum.levels;
     let step = rect.width() / BARS as f32;
-    for (i, level) in app.spectrum.levels.iter().enumerate() {
-        let x = rect.min.x + step * (i as f32 + 0.5);
-        let mix = i as f32 / (BARS - 1) as f32;
-        let color = lerp_color(t.accent, t.accent2, mix);
-        let height = level * rect.height();
-        if height < 3.0 {
-            painter.circle_filled(pos2(x, rect.center().y), 1.6, color.gamma_multiply(0.7));
-        } else {
-            painter.rect_filled(Rect::from_center_size(pos2(x, rect.center().y), vec2((step * 0.5).min(5.0), height)), 2.0, color);
+    let (middle, bottom) = (rect.center().y, rect.max.y);
+    let x_of = |i: usize| rect.min.x + step * (i as f32 + 0.5);
+    let color_at = |mix: f32| lerp_color(t.accent, t.accent2, mix.clamp(0.0, 1.0));
+    let color_of = |i: usize| color_at(i as f32 / (BARS - 1) as f32);
+    let thick = (step * 0.5).min(5.0);
+    match app.prefs.visualizer {
+        // The sound itself, as a line
+        1 => {
+            let wave = &app.spectrum.wave;
+            let point = |i: usize| pos2(rect.min.x + rect.width() * i as f32 / (wave.len() - 1) as f32, middle - wave[i].clamp(-1.0, 1.0) * (rect.height() / 2.0 - 2.0));
+            for i in 1..wave.len() {
+                painter.line_segment([point(i - 1), point(i)], Stroke::new(2.0_f32, color_at(i as f32 / wave.len() as f32)));
+            }
+        }
+        // The frequencies as one soft hill: a curve through the bars' tops, filled below
+        2 => {
+            const FINE: usize = 4; // points between two bars
+            let count = (BARS - 1) * FINE + 1;
+            let top = |n: usize| {
+                let (i, part) = ((n / FINE).min(BARS - 2), n as f32 / FINE as f32 - (n / FINE).min(BARS - 2) as f32);
+                let ease = (1.0 - (part * std::f32::consts::PI).cos()) / 2.0;
+                let level = levels[i] + (levels[i + 1] - levels[i]) * ease;
+                pos2(x_of(0) + (x_of(BARS - 1) - x_of(0)) * n as f32 / (count - 1) as f32, bottom - 1.5 - level * (rect.height() - 3.0))
+            };
+            let mut mesh = egui::Mesh::default();
+            for n in 0..count {
+                let (point, color) = (top(n), color_at(n as f32 / (count - 1) as f32));
+                mesh.colored_vertex(point, color.gamma_multiply(0.55));
+                mesh.colored_vertex(pos2(point.x, bottom), color.gamma_multiply(0.08));
+                if n > 0 {
+                    let i = (n * 2) as u32;
+                    mesh.add_triangle(i - 2, i - 1, i);
+                    mesh.add_triangle(i - 1, i, i + 1);
+                }
+            }
+            painter.add(mesh);
+            for n in 1..count {
+                painter.line_segment([top(n - 1), top(n)], Stroke::new(1.8_f32, color_at(n as f32 / (count - 1) as f32)));
+            }
+        }
+        // Bars from the bottom, each with a small cap that falls slowly after a peak
+        3 => {
+            for (i, (level, cap)) in levels.iter().zip(&app.spectrum.caps).enumerate() {
+                let (x, color) = (x_of(i), color_of(i));
+                let height = (level * (rect.height() - 4.0)).max(1.5);
+                painter.rect_filled(Rect::from_min_max(pos2(x - thick / 2.0, bottom - height), pos2(x + thick / 2.0, bottom)), 1.5, color.gamma_multiply(0.85));
+                let cap_y = bottom - 3.0 - cap * (rect.height() - 4.0);
+                painter.rect_filled(Rect::from_min_max(pos2(x - thick / 2.0, cap_y - 1.0), pos2(x + thick / 2.0, cap_y + 1.0)), 1.0, color);
+            }
+        }
+        // Dots: the louder a range, the more of its dots light up, upward and downward
+        4 => {
+            const ROWS: i32 = 3; // above and below the middle row
+            let gap = rect.height() / (ROWS * 2 + 1) as f32;
+            for (i, level) in levels.iter().enumerate() {
+                let (x, color) = (x_of(i), color_of(i));
+                let lit = level * ROWS as f32;
+                for row in -ROWS..=ROWS {
+                    // (the outermost lit dot fades in, so the dots don't flicker on and off)
+                    let glow = (lit - row.abs() as f32 + 1.0).clamp(0.0, 1.0);
+                    painter.circle_filled(pos2(x, middle + row as f32 * gap), 1.9, color.gamma_multiply(0.14 + 0.86 * glow));
+                }
+            }
+        }
+        // Bars growing from the middle
+        _ => {
+            for (i, level) in levels.iter().enumerate() {
+                let (x, color) = (x_of(i), color_of(i));
+                let height = level * rect.height();
+                if height < 3.0 {
+                    painter.circle_filled(pos2(x, middle), 1.6, color.gamma_multiply(0.7));
+                } else {
+                    painter.rect_filled(Rect::from_center_size(pos2(x, middle), vec2(thick, height)), 2.0, color);
+                }
+            }
         }
     }
 }
@@ -1502,6 +1573,63 @@ fn link_row(ui: &mut Ui, t: &Theme, link: &mut String, button: &str, busy_text: 
         (primary_button(ui, t, if busy { busy_text } else { button }, !busy && !link.trim().is_empty()) || enter) && !busy
     })
     .inner
+}
+
+// The note and the name at the top left: what the player is and can do, on one page
+fn about_window(app: &mut App, ctx: &egui::Context, t: &Theme) {
+    if !app.about_open {
+        return;
+    }
+    const FEATURES: [(&str, &str, &str); 8] = [
+        (icon::FOLDER_OPEN, "Your music folder", "read as it is and watched for new songs; names come from tags or tidied file names"),
+        (icon::IMAGE, "Covers", "from the song, its folder or online, or a picture you pick yourself"),
+        (icon::MICROPHONE_STAGE, "Lyrics", "timed, from files or online; move them, time them by tapping, or take a video's captions"),
+        (icon::HEART, "Favorites and statistics", "hearts, play counts, songs per artist or genre"),
+        (icon::WAVEFORM, "Sound", "even volume between songs, and five equalizer looks (click the equalizer)"),
+        (icon::PENCIL_SIMPLE, "Editing", "names, albums and genres into the files; tidy file names, duplicates, Wikipedia"),
+        (icon::DOWNLOAD_SIMPLE, "Downloads", "songs and playlists from YouTube and many other sites"),
+        (icon::PALETTE, "Yours", "13 themes, and export and import of the whole library as one .zip"),
+    ];
+    let (mut close, mut page) = (false, false);
+    let modal = egui::Modal::new(egui::Id::new("about")).frame(window_frame(ctx, t)).backdrop_color(Color32::from_black_alpha(90)).show(ctx, |ui| {
+        ui.set_width(500.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(icon::MUSIC_NOTE).font(icons(30.0)).color(t.accent));
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Music Player").font(bold(20.0)));
+                ui.label(RichText::new(format!("Version {} · a player for your own music folder, for Linux", env!("CARGO_PKG_VERSION"))).font(regular(12.5)).color(t.muted));
+            });
+        });
+        ui.add_space(12.0);
+        for (glyph, name, what) in FEATURES {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let (spot, _) = ui.allocate_exact_size(vec2(22.0, 34.0), Sense::hover());
+                ui.painter().text(spot.center(), Align2::CENTER_CENTER, glyph, icons(19.0), t.accent);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.label(RichText::new(name).font(semibold(13.5)));
+                    ui.add(egui::Label::new(RichText::new(what).font(regular(12.5)).color(t.muted)).wrap());
+                });
+            });
+            ui.add_space(3.0);
+        }
+        ui.add_space(8.0);
+        ui.label(RichText::new("Keys: Space plays and pauses · / searches · G and H move timed lyrics · Escape closes menus").font(regular(12.0)).color(t.muted));
+        ui.label(RichText::new("Everything the player knows is kept in ~/.local/share/music-player. Your music files change only when you ask.").font(regular(12.0)).color(t.muted));
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            close = primary_button(ui, t, "Close", true);
+            page = plain_button(ui, t, "Open its page on GitHub");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new("Free software, MIT license").font(regular(12.0)).color(t.muted)));
+        });
+    });
+    if page {
+        app.open_home_page();
+    }
+    if close || modal.should_close() {
+        app.about_open = false;
+    }
 }
 
 // The button on the big cover: your own picture for this song, from a file or a link

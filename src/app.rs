@@ -80,7 +80,7 @@ pub struct Stats {
     pub songs: usize,
     pub artists: Vec<Bar>, // most songs first, unknown last
     pub genres: Vec<Bar>,
-    pub albums: usize,
+    pub seconds: f64, // how long all the songs are together
 }
 
 // The lyrics on screen
@@ -246,6 +246,7 @@ pub struct App {
     pub lyrics: Option<LyricsView>,
     lyrics_ahead: Option<String>, // the playing song whose next song's lyrics were looked up already
     pub lyrics_menu_open: bool,
+    pub about_open: bool,   // the window behind the name at the top left
     pub blank_asking: bool, // the small "this replaces the lyrics" warning under the blank lyrics button
     pub cover_form: Option<CoverForm>,
     pub captions_form: Option<CaptionsForm>,
@@ -358,6 +359,7 @@ impl App {
             lyrics: None,
             lyrics_ahead: None,
             lyrics_menu_open: false,
+            about_open: false,
             blank_asking: false,
             cover_form: None,
             captions_form: None,
@@ -1892,13 +1894,15 @@ impl App {
     pub fn open_lyrics_folder(&mut self) {
         let folder = self.data.join("lyrics");
         let _ = std::fs::create_dir_all(&folder);
-        // (the AppImage's own libraries are for the player only, not for the file manager)
-        let opened = std::process::Command::new("xdg-open").arg(&folder).env_remove("LD_LIBRARY_PATH")
-            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
-        match opened {
-            // (waited for in the background, so it doesn't stay behind as a finished process)
-            Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
-            Err(_) => self.show_toast(format!("Couldn't open the file manager. The lyrics are in {}", folder.display())),
+        if !open_with_desktop(folder.as_os_str()) {
+            self.show_toast(format!("Couldn't open the file manager. The lyrics are in {}", folder.display()));
+        }
+    }
+
+    // The player's page on GitHub, in the web browser
+    pub fn open_home_page(&mut self) {
+        if !open_with_desktop(HOME_PAGE.as_ref()) {
+            self.show_toast(format!("Couldn't open the web browser. The page is {HOME_PAGE}"));
         }
     }
 
@@ -2291,8 +2295,9 @@ impl App {
         let mut artists: HashMap<String, Bar> = HashMap::new();
         let mut genres: HashMap<String, Bar> = HashMap::new();
         let mut no_genre = 0;
-        let mut albums = HashSet::new();
+        let mut seconds = 0.0;
         for song in &self.songs {
+            seconds += song.duration as f64;
             let key = if song.known_artist() { names::normalize(&song.artist) } else { String::new() };
             let name = if song.known_artist() { song.artist.clone() } else { UNKNOWN_ARTIST.to_string() };
             artists.entry(key.clone()).or_insert(Bar { key, name, songs: 0 }).songs += 1;
@@ -2307,9 +2312,6 @@ impl App {
                     genres.entry(key.clone()).or_insert(Bar { key, name: genre.to_string(), songs: 0 }).songs += 1;
                 }
             }
-            if !song.album.is_empty() {
-                albums.insert(format!("{}|{}", names::normalize(&song.album), names::normalize(&song.artist)));
-            }
         }
         let sorted = |map: HashMap<String, Bar>| {
             let mut list: Vec<Bar> = map.into_values().collect();
@@ -2320,7 +2322,7 @@ impl App {
         if no_genre > 0 {
             genres.push(Bar { key: String::new(), name: "No genre".into(), songs: no_genre });
         }
-        self.stats = Stats { songs: self.songs.len(), artists: sorted(artists), genres, albums: albums.len() };
+        self.stats = Stats { songs: self.songs.len(), artists: sorted(artists), genres, seconds };
         // Songs with the same artist and title are copies of each other
         let mut groups: HashMap<String, Vec<String>> = HashMap::new();
         for song in self.songs.iter().filter(|s| s.known_artist()) {
@@ -2446,6 +2448,35 @@ fn natural_cmp_ready(a: &str, b: &str) -> Order {
                 }
             }
         }
+    }
+}
+
+pub const HOME_PAGE: &str = "https://github.com/Mladen642/simple-music-player";
+
+// Opens a folder or a link with the desktop's own program for it; false when that didn't work
+fn open_with_desktop(what: &std::ffi::OsStr) -> bool {
+    use std::process::{Command, Stdio};
+    // (the AppImage's own libraries are for the player only, not for the program that opens)
+    let opened = Command::new("xdg-open").arg(what).env_remove("LD_LIBRARY_PATH").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    match opened {
+        // (waited for in the background, so it doesn't stay behind as a finished process)
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+// How long a lot of music is, as a number and what it counts: 45 "minutes", 7.5 "hours", 312 "hours"
+pub fn format_length(seconds: f64) -> (String, &'static str) {
+    let hours = seconds / 3600.0;
+    if hours < 1.0 {
+        (format!("{}", (seconds / 60.0).round()), "minutes")
+    } else if hours < 10.0 {
+        (format!("{hours:.1}"), "hours")
+    } else {
+        (format!("{}", hours.round()), "hours")
     }
 }
 

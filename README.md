@@ -24,11 +24,14 @@ Written in Rust with [egui](https://github.com/emilk/egui).
   found online is remembered, so each song is looked up once. Lyrics that are a bit early
   or late can be moved (like a video player's subtitle delay); lyrics without timing
   get timed by tapping along. Lyrics on your computer always win over online ones.
-- **Favorites, play counts and statistics** (songs per artist or genre).
+- **Favorites, play counts and statistics** (songs per artist or genre, and how long
+  all your music is together).
 - **Sorting and filters**: by title, artist, album, genre, recently added, most played.
 - **Even volume**: every song at about the same loudness (EBU R128, the way streaming
   services do it), without changing the files.
-- **An equalizer** under the song, and the cover's colors behind everything.
+- **An equalizer** under the song in five looks (bars, the sound's wave as a line, a
+  filled curve, bars with falling caps, dots): click it for the next one. And the
+  cover's colors behind everything.
 - **Editing**: titles, artists, albums and genres, written into the files' tags too.
   **Tidy file names** names every file "Artist - Title" (with undo). Duplicates are
   found, and the best copy suggested. Deleting goes to the Trash.

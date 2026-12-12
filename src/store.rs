@@ -217,6 +217,7 @@ pub struct Preferences {
     pub stats_genres: bool,     // the statistics show genres instead of artists
     pub only_favorites: bool,
     pub even_volume: bool,      // every song at about the same loudness
+    pub visualizer: usize,      // which look the equalizer under the cover has (clicking it picks the next)
 }
 
 impl Default for Preferences {
@@ -230,6 +231,7 @@ impl Default for Preferences {
             stats_genres: false,
             only_favorites: false,
             even_volume: true,
+            visualizer: 0,
         }
     }
 }
@@ -250,6 +252,7 @@ impl Preferences {
             stats_genres: flag("statsGenres"),
             only_favorites: flag("onlyFavorites"),
             even_volume: value.get("evenVolume").and_then(Value::as_bool).unwrap_or(true),
+            visualizer: value.get("visualizer").and_then(Value::as_u64).unwrap_or(0) as usize,
         })
     }
 
@@ -257,6 +260,7 @@ impl Preferences {
         let value = json!({
             "theme": self.theme, "volume": self.volume, "muted": self.muted, "sort": self.sort,
             "shuffle": self.shuffle, "statsGenres": self.stats_genres, "onlyFavorites": self.only_favorites, "evenVolume": self.even_volume,
+            "visualizer": self.visualizer,
         });
         let _ = write_safely(&data.join("preferences.json"), &serde_json::to_string_pretty(&value).unwrap_or_default());
     }

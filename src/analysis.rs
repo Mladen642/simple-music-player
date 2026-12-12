@@ -1,4 +1,4 @@
-// The equalizer under the song's name. The music passes through a Tap on its way to
+// The equalizer under the song's name (in five looks: clicking it picks the next). The music passes through a Tap on its way to
 // the speakers, which keeps the last moment of sound; every frame, a Fourier transform
 // splits that moment into frequencies, and each bar shows how loud its range is.
 use rodio::Source;
@@ -8,6 +8,7 @@ use std::time::Duration;
 
 const WINDOW: usize = 2048; // samples per analysis (about 46 ms of music)
 pub const BARS: usize = 40;
+pub const WAVE: usize = 128; // points of the wave line
 
 // The last WINDOW samples (mono), shared between the sound thread and the screen
 #[derive(Clone, Default)]
@@ -102,7 +103,10 @@ pub struct Spectrum {
     buffer: Vec<Complex<f32>>,    // the moment being analysed (used again every frame)
     scratch: Vec<Complex<f32>>,
     pub levels: [f32; BARS],
+    pub caps: [f32; BARS],  // a small cap on every bar: pushed up by it, then falling slowly
+    pub wave: [f32; WAVE],  // the sound itself, as a line (-1 to 1)
     peak: f32, // the loudest bar lately: quiet songs still fill the bars
+    wave_peak: f32, // the same for the wave line
 }
 
 impl Default for Spectrum {
@@ -115,7 +119,10 @@ impl Default for Spectrum {
             scratch: vec![zero; fft.get_inplace_scratch_len()],
             fft,
             levels: [0.0; BARS],
+            caps: [0.0; BARS],
+            wave: [0.0; WAVE],
             peak: 0.3,
+            wave_peak: 0.3,
         }
     }
 }
@@ -125,8 +132,17 @@ impl Spectrum {
     pub fn update(&mut self, recent: &Recent, playing: bool) -> bool {
         // The recent sound goes straight into the buffer, through a Hann window (so the
         // edges of the moment don't add false frequencies)
+        let mut wave = [0.0f32; WAVE];
         let rate = match recent.inner.lock() {
             Ok(shared) if playing && shared.samples.len() == WINDOW => {
+                // The wave line: the last 1024 samples or so, starting where the sound
+                // crosses zero going up (so the line stands still instead of sliding)
+                let samples = &shared.samples;
+                let span = WAVE * 8;
+                let start = (1..WINDOW - span).find(|&i| samples[i - 1] <= 0.0 && samples[i] > 0.0).unwrap_or(0);
+                for (point, piece) in wave.iter_mut().zip(samples[start..start + span].chunks(8)) {
+                    *point = piece.iter().sum::<f32>() / 8.0;
+                }
                 for ((slot, sample), w) in self.buffer.iter_mut().zip(&shared.samples).zip(&self.window) {
                     *slot = Complex { re: sample * w, im: 0.0 };
                 }
@@ -156,6 +172,17 @@ impl Spectrum {
             }
         }
         let mut moving = false;
+        // The wave fills its height for quiet songs too, and settles to a flat line in silence
+        let loudest = wave.iter().fold(0.0f32, |most, point| most.max(point.abs()));
+        self.wave_peak = (self.wave_peak * 0.99).max(loudest).max(0.05);
+        for (point, target) in self.wave.iter_mut().zip(wave) {
+            *point += (target / self.wave_peak - *point) * 0.5;
+            if point.abs() > 0.004 {
+                moving = true;
+            } else {
+                *point = 0.0;
+            }
+        }
         for (level, target) in self.levels.iter_mut().zip(target) {
             let speed = if target > *level { 0.6 } else { 0.18 };
             *level += (target - *level) * speed;
@@ -164,6 +191,10 @@ impl Spectrum {
             } else {
                 *level = 0.0;
             }
+        }
+        for (cap, level) in self.caps.iter_mut().zip(self.levels) {
+            *cap = level.max(*cap - 0.012);
+            moving |= *cap > 0.0;
         }
         moving
     }
