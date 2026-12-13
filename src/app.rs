@@ -15,7 +15,7 @@ use crate::theme::{self, Theme};
 use eframe::egui;
 use std::cmp::Ordering as Order;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -246,6 +246,7 @@ pub struct App {
     pub lyrics: Option<LyricsView>,
     lyrics_ahead: Option<String>, // the playing song whose next song's lyrics were looked up already
     pub lyrics_menu_open: bool,
+    pub look_named: Option<Instant>, // when the equalizer got another look (its name shows for a moment)
     pub about_open: bool,   // the window behind the name at the top left
     pub blank_asking: bool, // the small "this replaces the lyrics" warning under the blank lyrics button
     pub cover_form: Option<CoverForm>,
@@ -359,6 +360,7 @@ impl App {
             lyrics: None,
             lyrics_ahead: None,
             lyrics_menu_open: false,
+            look_named: None,
             about_open: false,
             blank_asking: false,
             cover_form: None,
@@ -725,7 +727,7 @@ impl App {
         // The equalizer (it rests while the window is minimized: nobody sees it)
         let playing_now = self.player.is_playing();
         let minimized = self.ctx.input(|i| i.viewport().minimized.unwrap_or(false));
-        self.eq_moving = !minimized && self.spectrum.update(&self.player.recent, playing_now);
+        self.eq_moving = !minimized && self.spectrum.update(&self.player.recent, playing_now, crate::analysis::shows_the_past(self.prefs.visualizer));
         // The cover behind everything: the playing song's, fading in over the old one
         if let Some(id) = self.current.clone() {
             let ready = self.textures.get(&id).and_then(|c| c.backdrop.clone());
@@ -1458,7 +1460,15 @@ impl App {
     pub fn export_library(&mut self) {
         self.save_all();
         let name = format!("music-player-library-{}.zip", &store::now_iso()[..10]);
-        let Some(to) = rfd::FileDialog::new().set_title("Export your library").set_file_name(&name).add_filter("Zip", &["zip"]).save_file() else { return };
+        // The window opens where the library was exported to last
+        let mut dialog = rfd::FileDialog::new().set_title("Export your library").set_file_name(&name).add_filter("Zip", &["zip"]);
+        if !self.prefs.export_folder.is_empty() && Path::new(&self.prefs.export_folder).is_dir() {
+            dialog = dialog.set_directory(&self.prefs.export_folder);
+        }
+        let Some(to) = dialog.save_file() else { return };
+        if let Some(folder) = to.parent() {
+            self.prefs.export_folder = folder.to_string_lossy().to_string();
+        }
         match crate::transfer::export(&self.data, &to) {
             Ok(count) => self.show_toast(format!("Exported {} into {}. Import it on any computer to bring everything along.", plural(count, "file"), to.display())),
             Err(error) => self.show_toast(format!("Couldn't export: {error}")),

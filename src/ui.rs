@@ -6,7 +6,7 @@
 //   middle:   the song that's playing
 //   bottom:   the player bar
 use crate::app::{App, Row, SORTS, format_time, plural};
-use crate::analysis::BARS;
+use crate::analysis::{BARS, LOOKS, PAST};
 use crate::names::{self, UNKNOWN_ARTIST};
 use crate::theme::{THEMES, Theme};
 use eframe::egui::{
@@ -1004,9 +1004,9 @@ fn now_playing(app: &mut App, ui: &mut Ui, t: &Theme) {
     let texture = app.textures.get(&id).and_then(|c| c.big.as_ref().or(c.small.as_ref())).cloned();
 
     let available = ui.available_size();
-    let size = (available.x - 60.0).min(available.y - 190.0).clamp(160.0, 460.0);
+    let size = (available.x - 60.0).min(available.y - 206.0).clamp(160.0, 460.0);
     ui.vertical_centered(|ui| {
-        ui.add_space(((available.y - size - 170.0) / 2.0).max(8.0));
+        ui.add_space(((available.y - size - 186.0) / 2.0).max(8.0));
         // The cover, with a soft shadow
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
         let shadow = egui::Shadow { offset: [0, 18], blur: 48, spread: 0, color: Color32::from_black_alpha(if t.dark { 120 } else { 55 }) };
@@ -1185,19 +1185,57 @@ fn even_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
 // The equalizer: bars rising from the middle line, in the theme's two accent colors;
 // small dots while it's quiet
 fn equalizer(app: &mut App, ui: &mut Ui, t: &Theme, width: f32) {
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 40.0), Sense::click());
-    if response.on_hover_text("Click for another look").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-        app.prefs.visualizer = (app.prefs.visualizer + 1) % 5;
+    let (space, response) = ui.allocate_exact_size(vec2(width, 56.0), Sense::click());
+    // A click picks the next look; a right-click lists them all
+    let mut picked = None;
+    if response.clicked() {
+        picked = Some((app.prefs.visualizer + 1) % LOOKS.len());
     }
+    let now = app.prefs.visualizer.min(LOOKS.len() - 1);
+    response.context_menu(|ui| {
+        ui.set_width(170.0);
+        heading(ui, t, "Equalizer");
+        for (look, name) in LOOKS.iter().enumerate() {
+            if menu_item(ui, t, name, look == now).clicked() {
+                picked = Some(look);
+                ui.close();
+            }
+        }
+    });
+    response.on_hover_text("Click for the next look, right-click to pick one").on_hover_cursor(egui::CursorIcon::PointingHand);
+    if let Some(look) = picked {
+        app.prefs.visualizer = look;
+        app.look_named = Some(std::time::Instant::now());
+    }
+    let look = app.prefs.visualizer.min(LOOKS.len() - 1);
+    // The newer looks use the whole height; the first ones keep theirs, in the middle
+    let rect = if look >= 8 { space } else { space.shrink2(vec2(0.0, 8.0)) };
     let painter = ui.painter();
     let levels = &app.spectrum.levels;
+    let time = ui.input(|i| i.time) as f32;
+    // How loud a range of bars is together (bass, the middle, treble)
+    let band = |bars: std::ops::Range<usize>| levels[bars.clone()].iter().sum::<f32>() / bars.len() as f32;
+    // A filled band between two lines: (x, upper y, lower y, color) from left to right
+    let strip = |points: &mut dyn Iterator<Item = (f32, f32, f32, Color32)>| {
+        let mut mesh = egui::Mesh::default();
+        for (n, (x, upper, lower, color)) in points.enumerate() {
+            mesh.colored_vertex(pos2(x, upper), color);
+            mesh.colored_vertex(pos2(x, lower), color);
+            if n > 0 {
+                let i = (n * 2) as u32;
+                mesh.add_triangle(i - 2, i - 1, i);
+                mesh.add_triangle(i - 1, i, i + 1);
+            }
+        }
+        painter.add(mesh);
+    };
     let step = rect.width() / BARS as f32;
     let (middle, bottom) = (rect.center().y, rect.max.y);
     let x_of = |i: usize| rect.min.x + step * (i as f32 + 0.5);
     let color_at = |mix: f32| lerp_color(t.accent, t.accent2, mix.clamp(0.0, 1.0));
     let color_of = |i: usize| color_at(i as f32 / (BARS - 1) as f32);
     let thick = (step * 0.5).min(5.0);
-    match app.prefs.visualizer {
+    match look {
         // The sound itself, as a line
         1 => {
             let wave = &app.spectrum.wave;
@@ -1256,6 +1294,96 @@ fn equalizer(app: &mut App, ui: &mut Ui, t: &Theme, width: f32) {
                 }
             }
         }
+        // The wave as a filled shape, the same above and below the middle
+        5 => {
+            let wave = &app.spectrum.wave;
+            let count = wave.len();
+            // (how far the wave swings around each point, so the shape is whole instead of pinched at every crossing)
+            let swing = |i: usize| wave[i.saturating_sub(2)..(i + 3).min(count)].iter().fold(0.0f32, |most, w| most.max(w.abs())).min(1.0);
+            strip(&mut (0..count).map(|i| {
+                let half = (swing(i) * (rect.height() / 2.0 - 1.0)).max(0.8);
+                (rect.min.x + rect.width() * i as f32 / (count - 1) as f32, middle - half, middle + half, color_at(i as f32 / count as f32).gamma_multiply(0.85))
+            }));
+        }
+        // Bass in the middle, treble toward both ends
+        6 => {
+            let (center, half_step) = (rect.center().x, step / 2.0);
+            for (i, level) in levels.iter().enumerate() {
+                let (offset, color) = (half_step * (i as f32 + 0.5), color_of(i));
+                let height = (level * rect.height()).max(2.0);
+                for x in [center - offset, center + offset] {
+                    painter.rect_filled(Rect::from_center_size(pos2(x, middle), vec2((half_step * 0.55).min(3.5), height)), 1.5, color);
+                }
+            }
+        }
+        // Bars made of small blocks, like a hi-fi's meter: the higher blocks in the second color
+        7 => {
+            const BLOCKS: usize = 8;
+            let block = rect.height() / BLOCKS as f32;
+            for (i, level) in levels.iter().enumerate() {
+                let x = x_of(i);
+                for row in 0..BLOCKS {
+                    let glow = (level * BLOCKS as f32 - row as f32).clamp(0.0, 1.0);
+                    let top = bottom - (row + 1) as f32 * block;
+                    let color = color_at(row as f32 / (BLOCKS - 1) as f32).gamma_multiply(0.12 + 0.88 * glow);
+                    painter.rect_filled(Rect::from_min_max(pos2(x - step * 0.36, top + 1.0), pos2(x + step * 0.36, top + block - 0.5)), 1.0, color);
+                }
+            }
+        }
+        // Three soft waves flowing through each other: bass, the middle and treble
+        8 => {
+            const POINTS: usize = 96;
+            for (cycles, speed, level, mix) in [(1.5, 1.6, band(0..10), 0.0), (2.5, -2.3, band(10..26), 0.5), (4.0, 3.1, band(26..BARS), 1.0)] {
+                let color = color_at(mix);
+                let y = |n: usize| {
+                    let along = n as f32 / (POINTS - 1) as f32;
+                    let swell = (along * std::f32::consts::PI).sin(); // (flat at both ends)
+                    level * swell * (rect.height() / 2.0 - 2.0) * (std::f32::consts::TAU * cycles * along + time * speed).sin()
+                };
+                let x = |n: usize| rect.min.x + rect.width() * n as f32 / (POINTS - 1) as f32;
+                strip(&mut (0..POINTS).map(|n| (x(n), middle - y(n), middle + y(n), color.gamma_multiply(0.3))));
+                for n in 1..POINTS {
+                    painter.line_segment([pos2(x(n - 1), middle - y(n - 1)), pos2(x(n), middle - y(n))], Stroke::new(1.6_f32, color));
+                }
+            }
+        }
+        // Three circles that swell with bass, the middle and treble
+        9 => {
+            for (along, level, mix) in [(0.2, band(0..10), 0.0), (0.5, band(10..26), 0.5), (0.8, band(26..BARS), 1.0)] {
+                let (center, color) = (pos2(rect.min.x + rect.width() * along, middle), color_at(mix));
+                let radius = 5.0 + level * (rect.height() / 2.0 - 6.0);
+                painter.circle_filled(center, radius + 1.0 + level * 4.0, color.gamma_multiply(0.22));
+                painter.circle_filled(center, radius * 0.72, color);
+            }
+        }
+        // How loud the last seconds were, moving past (the newest at the right, older ones paler)
+        10 => {
+            let (past, width) = (&app.spectrum.loudness, rect.width() / (PAST - 1) as f32);
+            let first = rect.max.x - width * past.len().saturating_sub(1) as f32;
+            strip(&mut past.iter().enumerate().map(|(n, loud)| {
+                let (half, age) = ((loud * 1.6).min(1.0) * (rect.height() / 2.0 - 1.0), n as f32 / PAST as f32);
+                (first + width * n as f32, middle - half.max(0.8), middle + half.max(0.8), color_at(age).gamma_multiply(0.2 + 0.8 * age))
+            }));
+        }
+        // Every range's loudness over the last seconds: bass at the bottom, brighter where it's louder
+        11 => {
+            let (past, width, row) = (&app.spectrum.past, rect.width() / (PAST - 1) as f32, rect.height() / (BARS - 1) as f32);
+            let first = rect.max.x - width * past.len().saturating_sub(1) as f32;
+            painter.rect_filled(rect, 6.0, t.accent.gamma_multiply(0.06));
+            let mut mesh = egui::Mesh::default();
+            for (n, moment) in past.iter().enumerate() {
+                for (bar, level) in moment.iter().enumerate() {
+                    mesh.colored_vertex(pos2(first + width * n as f32, bottom - row * bar as f32), color_at(*level).gamma_multiply(*level));
+                    if n > 0 && bar > 0 {
+                        let i = (n * BARS + bar) as u32;
+                        let b = BARS as u32;
+                        mesh.add_triangle(i - b - 1, i - b, i - 1);
+                        mesh.add_triangle(i - b, i - 1, i);
+                    }
+                }
+            }
+            painter.add(mesh);
+        }
         // Bars growing from the middle
         _ => {
             for (i, level) in levels.iter().enumerate() {
@@ -1267,6 +1395,19 @@ fn equalizer(app: &mut App, ui: &mut Ui, t: &Theme, width: f32) {
                     painter.rect_filled(Rect::from_center_size(pos2(x, middle), vec2(thick, height)), 2.0, color);
                 }
             }
+        }
+    }
+    // The look's name, for a moment after it was picked
+    if let Some(since) = app.look_named.map(|at| at.elapsed().as_secs_f32()) {
+        if since < 1.5 {
+            let fade = 1.0 - ((since - 0.9) / 0.6).clamp(0.0, 1.0);
+            let text = painter.layout_no_wrap(LOOKS[look].to_string(), semibold(12.5), t.text.gamma_multiply(fade));
+            let pill = Rect::from_center_size(space.center(), text.size() + vec2(22.0, 10.0));
+            painter.rect_filled(pill, 13.0, t.menu.gamma_multiply(0.92 * fade));
+            painter.galley(pill.center() - text.size() / 2.0, text, t.text);
+            ui.ctx().request_repaint();
+        } else {
+            app.look_named = None;
         }
     }
 }
@@ -1585,7 +1726,7 @@ fn about_window(app: &mut App, ctx: &egui::Context, t: &Theme) {
         (icon::IMAGE, "Covers", "from the song, its folder or online, or a picture you pick yourself"),
         (icon::MICROPHONE_STAGE, "Lyrics", "timed, from files or online; move them, time them by tapping, or take a video's captions"),
         (icon::HEART, "Favorites and statistics", "hearts, play counts, songs per artist or genre"),
-        (icon::WAVEFORM, "Sound", "even volume between songs, and five equalizer looks (click the equalizer)"),
+        (icon::WAVEFORM, "Sound", "even volume between songs, and twelve equalizer looks (click the equalizer)"),
         (icon::PENCIL_SIMPLE, "Editing", "names, albums and genres into the files; tidy file names, duplicates, Wikipedia"),
         (icon::DOWNLOAD_SIMPLE, "Downloads", "songs and playlists from YouTube and many other sites"),
         (icon::PALETTE, "Yours", "13 themes, and export and import of the whole library as one .zip"),

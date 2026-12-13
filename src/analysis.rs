@@ -1,14 +1,28 @@
-// The equalizer under the song's name (in five looks: clicking it picks the next). The music passes through a Tap on its way to
+// The equalizer under the song's name (in twelve looks: clicking it picks the next,
+// a right-click lists them all). The music passes through a Tap on its way to
 // the speakers, which keeps the last moment of sound; every frame, a Fourier transform
 // splits that moment into frequencies, and each bar shows how loud its range is.
 use rodio::Source;
 use rustfft::{FftPlanner, num_complex::Complex};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 const WINDOW: usize = 2048; // samples per analysis (about 46 ms of music)
 pub const BARS: usize = 40;
 pub const WAVE: usize = 128; // points of the wave line
+pub const PAST: usize = 240; // moments remembered for the looks that show time passing (8 seconds)
+const MOMENT: Duration = Duration::from_millis(33);
+
+// The equalizer's looks, in the order clicking goes through them (preferences.json keeps the number)
+pub const LOOKS: [&str; 12] = [
+    "Bars", "Wave line", "Filled spectrum", "Falling caps", "Dots", "Mirrored wave",
+    "Centre-out", "LED segments", "Ribbons", "Orbs", "Loudness trail", "Spectrogram",
+];
+// The ones that show the last seconds (they keep moving a little after the music stops)
+pub fn shows_the_past(look: usize) -> bool {
+    look >= 10
+}
 
 // The last WINDOW samples (mono), shared between the sound thread and the screen
 #[derive(Clone, Default)]
@@ -105,6 +119,10 @@ pub struct Spectrum {
     pub levels: [f32; BARS],
     pub caps: [f32; BARS],  // a small cap on every bar: pushed up by it, then falling slowly
     pub wave: [f32; WAVE],  // the sound itself, as a line (-1 to 1)
+    pub past: VecDeque<[f32; BARS]>, // the bars of the last seconds, the newest last
+    pub loudness: VecDeque<f32>,     // and how loud it was overall (0 to 1)
+    kept_at: Instant,
+    quiet: usize, // silent moments in a row (once the whole past is silent, nothing moves)
     peak: f32, // the loudest bar lately: quiet songs still fill the bars
     wave_peak: f32, // the same for the wave line
 }
@@ -121,6 +139,10 @@ impl Default for Spectrum {
             levels: [0.0; BARS],
             caps: [0.0; BARS],
             wave: [0.0; WAVE],
+            past: VecDeque::with_capacity(PAST),
+            loudness: VecDeque::with_capacity(PAST),
+            kept_at: Instant::now(),
+            quiet: PAST,
             peak: 0.3,
             wave_peak: 0.3,
         }
@@ -128,8 +150,9 @@ impl Default for Spectrum {
 }
 
 impl Spectrum {
-    // Returns true while the bars are still moving
-    pub fn update(&mut self, recent: &Recent, playing: bool) -> bool {
+    // Returns true while the bars are still moving (past: the look on screen shows the
+    // last seconds, which move on until they've scrolled away)
+    pub fn update(&mut self, recent: &Recent, playing: bool, past: bool) -> bool {
         // The recent sound goes straight into the buffer, through a Hann window (so the
         // edges of the moment don't add false frequencies)
         let mut wave = [0.0f32; WAVE];
@@ -196,6 +219,17 @@ impl Spectrum {
             *cap = level.max(*cap - 0.012);
             moving |= *cap > 0.0;
         }
-        moving
+        // The last seconds, kept 30 times a second whatever the screen's own pace is
+        if self.kept_at.elapsed() >= MOMENT && (moving || self.quiet < PAST) {
+            self.kept_at = Instant::now();
+            self.quiet = if moving { 0 } else { self.quiet + 1 };
+            if self.past.len() == PAST {
+                self.past.pop_front();
+                self.loudness.pop_front();
+            }
+            self.past.push_back(self.levels);
+            self.loudness.push_back(self.levels.iter().sum::<f32>() / BARS as f32);
+        }
+        moving || (past && self.quiet < PAST)
     }
 }

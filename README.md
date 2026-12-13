@@ -29,9 +29,9 @@ Written in Rust with [egui](https://github.com/emilk/egui).
 - **Sorting and filters**: by title, artist, album, genre, recently added, most played.
 - **Even volume**: every song at about the same loudness (EBU R128, the way streaming
   services do it), without changing the files.
-- **An equalizer** under the song in five looks (bars, the sound's wave as a line, a
-  filled curve, bars with falling caps, dots): click it for the next one. And the
-  cover's colors behind everything.
+- **An equalizer** under the song in twelve looks, from plain bars and the sound's
+  wave to flowing ribbons and a spectrogram of the last seconds: click it for the next
+  one, or right-click to pick one by name. And the cover's colors behind everything.
 - **Editing**: titles, artists, albums and genres, written into the files' tags too.
   **Tidy file names** names every file "Artist - Title" (with undo). Duplicates are
   found, and the best copy suggested. Deleting goes to the Trash.
@@ -41,7 +41,8 @@ Written in Rust with [egui](https://github.com/emilk/egui).
 - **Downloads** of songs and playlists from YouTube and many other sites, as
   "Artist - Title", three at a time, with the sound kept as the site has it (`.m4a` or
   `.mp3`, not converted). Songs you already have are marked.
-- **Export and import** of the whole library as one .zip, to move to another computer.
+- **Export and import** of the whole library as one .zip, to move to another computer
+  (Export opens in the folder you exported to last).
 - **13 themes**, light and dark. Media keys and the desktop's media controls work.
 
 ## Getting it
