@@ -216,6 +216,17 @@ fn keyboard(app: &mut App, ctx: &egui::Context) {
     let typing = ctx.wants_keyboard_input() || ctx.memory(|m| m.focused().is_some()) || window_open;
     ctx.input(|input| {
         for event in &input.events {
+            // The arrows: left and right move through the song, up and down change the
+            // volume (holding one down keeps going)
+            if let egui::Event::Key { key, pressed: true, .. } = event {
+                match key {
+                    egui::Key::ArrowLeft if !typing => app.seek_by(-5.0),
+                    egui::Key::ArrowRight if !typing => app.seek_by(5.0),
+                    egui::Key::ArrowUp if !typing => app.set_volume(app.prefs.volume + 0.05),
+                    egui::Key::ArrowDown if !typing => app.set_volume(app.prefs.volume - 0.05),
+                    _ => {}
+                }
+            }
             if let egui::Event::Key { key, pressed: true, repeat: false, .. } = event {
                 match key {
                     egui::Key::Space if !typing && app.lyrics.as_ref().is_some_and(|v| v.tapping.is_some()) => app.tap(None),
@@ -301,15 +312,16 @@ fn now_bars(painter: &egui::Painter, center: Pos2, color: Color32, moving: bool,
 
 // A slider drawn like the web version's: a thin track, filled in the accent colors
 fn slider(ui: &mut Ui, t: &Theme, value: f32, max: f32, width: f32) -> Option<f32> {
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 18.0), Sense::click_and_drag());
-    let track = Rect::from_center_size(rect.center(), vec2(rect.width(), 5.0));
+    // (the bar is 8 px thick, and a little above and below it counts too: easy to hit with the mouse)
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 22.0), Sense::click_and_drag());
+    let track = Rect::from_center_size(rect.center(), vec2(rect.width(), 8.0));
     let fraction = if max > 0.0 { (value / max).clamp(0.0, 1.0) } else { 0.0 };
     let painter = ui.painter();
-    painter.rect_filled(track, 3.0, t.track);
+    painter.rect_filled(track, 4.0, t.track);
     let filled = Rect::from_min_max(track.min, pos2(track.min.x + track.width() * fraction, track.max.y));
     gradient_rect(painter, filled, t.accent, t.accent2);
     if response.hovered() || response.dragged() {
-        painter.circle_filled(pos2(filled.max.x, track.center().y), 7.0, t.accent);
+        painter.circle_filled(pos2(filled.max.x, track.center().y), 8.5, t.accent);
     }
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if (response.dragged() || response.clicked()) && max > 0.0 {
@@ -1756,7 +1768,7 @@ fn about_window(app: &mut App, ctx: &egui::Context, t: &Theme) {
             ui.add_space(3.0);
         }
         ui.add_space(8.0);
-        ui.label(RichText::new("Keys: Space plays and pauses · / searches · G and H move timed lyrics · Escape closes menus").font(regular(12.0)).color(t.muted));
+        ui.label(RichText::new("Keys: Space plays and pauses · ← → move 5 seconds · ↑ ↓ change the volume · / searches · G and H move timed lyrics · Escape closes menus").font(regular(12.0)).color(t.muted));
         ui.label(RichText::new("Everything the player knows is kept in ~/.local/share/music-player. Your music files change only when you ask.").font(regular(12.0)).color(t.muted));
         ui.add_space(14.0);
         ui.horizontal(|ui| {

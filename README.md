@@ -57,7 +57,8 @@ On the first start it asks: **use an existing library** (a .zip made with Export
 folder with `library.json` in it) or **start fresh** (it opens your Music folder).
 "Set default folder" picks another music folder.
 
-Keys: Space plays and pauses, `/` jumps to the search box, G and H move timed lyrics
+Keys: Space plays and pauses, the left and right arrows move 5 seconds back and ahead,
+the up and down arrows change the volume, `/` jumps to the search box, G and H move timed lyrics
 earlier and later, Escape closes menus.
 
 ## Where everything is kept

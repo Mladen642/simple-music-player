@@ -1989,6 +1989,15 @@ impl App {
         }
     }
 
+    // A few seconds back or ahead in the song that's playing (never past its end: the
+    // arrow keys shouldn't skip to the next song)
+    pub fn seek_by(&mut self, seconds: f32) {
+        if self.current.is_some() {
+            let last = (self.duration - 1.0).max(0.0);
+            self.player.seek((self.player.position() + seconds).clamp(0.0, last));
+        }
+    }
+
     pub fn set_volume(&mut self, volume: f32) {
         self.prefs.volume = volume.clamp(0.0, 1.0);
         self.prefs.muted = false;
