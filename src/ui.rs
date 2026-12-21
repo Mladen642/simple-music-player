@@ -1577,7 +1577,9 @@ fn timed_lyrics(app: &mut App, ui: &mut Ui, t: &Theme, height: f32) {
             } else {
                 // (a thin line: it marks the line being sung without drawing the eye)
                 let underline = if glow > 0.0 { Stroke::new(1.0_f32, t.accent.gamma_multiply(glow)) } else { Stroke::NONE };
-                let format = egui::TextFormat { font_id: semibold(16.0), color: lerp_color(t.muted, t.text, glow), underline, ..Default::default() };
+                // (lines that aren't being sung are a quarter more see-through, so they stay in the background)
+                let resting = t.muted.gamma_multiply(0.75);
+                let format = egui::TextFormat { font_id: semibold(16.0), color: lerp_color(resting, t.text, glow), underline, ..Default::default() };
                 let mut job = egui::text::LayoutJob::default();
                 job.append(text, 0.0, format);
                 job.into()
