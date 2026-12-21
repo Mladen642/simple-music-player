@@ -47,11 +47,11 @@ Written in Rust with [egui](https://github.com/emilk/egui).
 
 ## Getting it
 
-Download `MusicPlayer-x86_64.AppImage` from the
-[releases](../../releases), make it executable once (right-click > Properties >
-Permissions, or `chmod +x MusicPlayer-x86_64.AppImage`), and double-click it. It runs
-on 64-bit Linux systems from 2022 on (Ubuntu 22.04, Mint 21, Debian 12, Fedora 36 or
-newer).
+There are no ready-made downloads: you build the player yourself, which takes one
+command (see [Building](#building)). That makes `dist/MusicPlayer-x86_64.AppImage`, a
+single file you can keep anywhere and double-click. It runs on 64-bit Linux systems
+from 2022 on (Ubuntu 22.04, Mint 21, Debian 12, Fedora 36 or newer), also on other
+computers than the one that built it.
 
 On the first start it asks: **use an existing library** (a .zip made with Export, or a
 folder with `library.json` in it) or **start fresh** (it opens your Music folder).
@@ -119,8 +119,12 @@ and Save replaces the old ones.
 
 ## Building
 
-Needs [Rust](https://rustup.rs) (1.91 or newer), the ALSA headers
-(`sudo apt install libasound2-dev pkg-config` on Debian and Ubuntu), curl and python3.
+Needs [Rust](https://rustup.rs) (1.91 or newer), the ALSA headers, curl and python3:
+
+- Debian, Ubuntu, Mint: `sudo apt install libasound2-dev pkg-config`
+- Arch, CachyOS: `sudo pacman -S rustup alsa-lib pkgconf`, then `rustup default stable`
+
+Then, in the project's folder:
 
     cargo run --release        # try it
     cargo test --release       # the tests
