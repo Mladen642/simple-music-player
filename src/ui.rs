@@ -1082,31 +1082,37 @@ fn player_bar(app: &mut App, ui: &mut Ui, t: &Theme) {
         .inner_margin(Margin::symmetric(16, 10))
         .show(ui, |ui| {
             ui.set_height(64.0);
-            let width = ui.available_width();
-            ui.columns_const(|[left, middle, right]| {
-                // The song: its cover, names and heart
-                left.set_width(width * 0.27);
-                left.horizontal(|ui| {
+            // Three parts: the song at the left, the buttons in the middle and the volume at
+            // the right. The middle one sits right under the cover (the middle of the
+            // window's middle part, not of the whole bar).
+            let bar = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 72.0)); // (the buttons, and the bar under them)
+            let above: Rect = ui.ctx().data(|d| d.get_temp(egui::Id::new("middle-rect"))).unwrap_or(bar);
+            let half = (above.width().clamp(320.0, 520.0) / 2.0).min(bar.width() / 2.0 - 8.0);
+            let center = above.center().x.clamp(bar.min.x + half, bar.max.x - half);
+            let part = |ui: &mut Ui, from: f32, to: f32| {
+                let rect = Rect::from_min_max(pos2(from, bar.min.y), pos2(to.max(from), bar.max.y));
+                let mut part = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)));
+                part.set_clip_rect(rect.expand2(vec2(0.0, 12.0)).intersect(ui.clip_rect())); // (long names end at their part's edge)
+                part
+            };
+            let mut left = part(ui, bar.min.x, (center - half - 12.0).min(bar.min.x + bar.width() * 0.27));
+            let mut middle = part(ui, center - half, center + half);
+            let mut right = part(ui, center + half + 12.0, bar.max.x);
+            ui.allocate_rect(bar, Sense::hover());
+            {
+                // The song: its cover and names, in the middle of the bar's height
+                let size = left.available_size();
+                left.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
                     if let Some(song) = app.current_song() {
                         let (id, title, artist) = (song.id.clone(), song.title.clone(), song.artist.clone());
                         let texture = app.textures.get(&id).and_then(|c| c.small.clone());
                         cover(ui, t, texture.as_ref(), 54.0, 12);
-                        ui.vertical(|ui| {
-                            ui.add_space(8.0);
-                            ui.set_width((ui.available_width() - 44.0).max(60.0));
+                        // (the two names as one block, as tall as its text, so it sits in the middle too)
+                        ui.allocate_ui_with_layout(vec2((ui.available_width() - 4.0).max(60.0), 38.0), Layout::top_down(Align::Min), |ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
                             ui.add(egui::Label::new(RichText::new(&title).font(semibold(14.5))).truncate());
                             ui.add(egui::Label::new(RichText::new(&artist).font(regular(12.5)).color(t.muted)).truncate());
                         });
-                        let favorite = app.is_favorite(&id);
-                        let (glyph, color) = if favorite { (egui_phosphor::fill::HEART, t.accent) } else { (icon::HEART, t.muted) };
-                        let (rect, response) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
-                        if response.hovered() {
-                            ui.painter().circle_filled(rect.center(), 18.0, t.hover);
-                        }
-                        ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, if favorite { filled(19.0) } else { icons(19.0) }, color);
-                        if response.on_hover_text(if favorite { "Remove from favorites" } else { "Add to favorites" }).clicked() {
-                            app.toggle_favorite(&id);
-                        }
                     }
                 });
 
@@ -1139,7 +1145,19 @@ fn player_bar(app: &mut App, ui: &mut Ui, t: &Theme) {
                         if icon_button(ui, t, icon::SKIP_FORWARD, 38.0, t.text, "Next").clicked() {
                             app.play_next();
                         }
-                        ui.add_space(38.0); // as wide as shuffle, so play stays in the middle
+                        // The heart, opposite shuffle (as wide as it, so play stays in the middle)
+                        let (rect, response) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::click());
+                        if let Some(id) = app.current.clone() {
+                            let favorite = app.is_favorite(&id);
+                            let (glyph, color) = if favorite { (egui_phosphor::fill::HEART, t.accent) } else if response.hovered() { (icon::HEART, t.text) } else { (icon::HEART, t.muted) };
+                            if response.hovered() {
+                                ui.painter().circle_filled(rect.center(), 19.0, t.hover);
+                            }
+                            ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, if favorite { filled(19.5) } else { icons(19.5) }, color);
+                            if response.on_hover_text(if favorite { "Remove from favorites" } else { "Add to favorites" }).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                app.toggle_favorite(&id);
+                            }
+                        }
                     });
                     ui.horizontal(|ui| {
                         let position = if app.current.is_some() { app.player.position() } else { 0.0 };
@@ -1180,7 +1198,7 @@ fn player_bar(app: &mut App, ui: &mut Ui, t: &Theme) {
                         app.toggle_even_volume();
                     }
                 });
-            });
+            }
         });
 }
 
@@ -1549,19 +1567,20 @@ fn timed_lyrics(app: &mut App, ui: &mut Ui, t: &Theme, height: f32) {
         for (index, line) in view.lines.iter().enumerate() {
             let is_active = Some(index) == active;
             let text = if line.text.is_empty() { "♪" } else { &line.text };
-            // The line being sung glides in: it brightens and grows a little, and the one
-            // before it fades back (instead of switching in one frame)
+            // The line being sung glides in: it brightens and gets a line under it in the
+            // theme's color, and the one before it fades back (instead of switching in one
+            // frame). Its size and weight stay as they are, so nothing shifts.
             let glow = ui.ctx().animate_bool_with_time_and_easing(
                 ui.id().with(("lyric-line", &view.id, index)), is_active, 0.45, egui::emath::easing::cubic_in_out);
-            // (in half-point steps: each exact size is drawn into egui's font texture anew, and
-            // a smooth 16 -> 18 would add a new size every frame until the texture overflows
-            // and the letters on screen get mixed up)
-            let size = 16.0 + (glow * 4.0).round() * 0.5;
-            let rich = if Some(index) == next {
-                RichText::new(format!("▶ {text}")).font(bold(18.0)).color(t.accent) // tap when this one starts
+            let rich: egui::WidgetText = if Some(index) == next {
+                RichText::new(format!("▶ {text}")).font(bold(16.0)).color(t.accent).into() // tap when this one starts
             } else {
-                let font = if glow > 0.5 { bold(size) } else { semibold(size) };
-                RichText::new(text).font(font).color(lerp_color(t.muted, t.text, glow))
+                // (a thin line: it marks the line being sung without drawing the eye)
+                let underline = if glow > 0.0 { Stroke::new(1.0_f32, t.accent.gamma_multiply(glow)) } else { Stroke::NONE };
+                let format = egui::TextFormat { font_id: semibold(16.0), color: lerp_color(t.muted, t.text, glow), underline, ..Default::default() };
+                let mut job = egui::text::LayoutJob::default();
+                job.append(text, 0.0, format);
+                job.into()
             };
             let response = ui.add(egui::Label::new(rich).wrap().sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
             ui.add_space(6.0);
